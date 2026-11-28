@@ -211,7 +211,59 @@ const AvailableJobs = () => {
       setMessage(err.response?.data?.message || err.message || 'Failed to accept job');
     } finally {
       setSubmitting(null);
+ 
+  const handleAcceptEnroute = async (jobId) => {
+    setSubmitting(jobId);
+    setError('');
+    try {
+      const body = {};
+      if (navigator.geolocation) {
+        try {
+          const pos = await new Promise((resolve, reject) => {
+            navigator.geolocation.getCurrentPosition(resolve, reject, {
+              enableHighAccuracy: true,
+              timeout: 8000,
+            });
+          });
+          body.lat = pos.coords.latitude;
+          body.lng = pos.coords.longitude;
+        } catch (_) {
+          /* optional GPS for map jobs */
+        }
+      }
+      const res = await api.post(`/api/jobs/${jobId}/accept-enroute`, body);
+      setJobs((prev) => prev.filter((j) => j._id !== jobId));
+      const finalP = res.data?.finalPrice;
+      const msg =
+        finalP != null
+          ? `En-route job accepted. Customer price ₦${Number(finalP).toLocaleString()}.`
+          : res.data?.message || 'En-route job accepted';
+      setMessage(msg);
+      if (res.data?.job?._id) {
+        // Stay on jobs list; rider continues host run then add-on
+      }
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Could not accept en-route offer');
+    } finally {
+      setSubmitting(null);
     }
+  };
+
+  const handleDeclineEnroute = async (jobId) => {
+    setSubmitting(jobId);
+    setError('');
+    try {
+      await api.post(`/api/jobs/${jobId}/decline-enroute`);
+      setJobs((prev) => prev.filter((j) => j._id !== jobId));
+      setMessage('En-route offer declined');
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Could not decline offer');
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
+   }
   };
 
   const openDetail = async (jobId) => {
@@ -502,7 +554,10 @@ const AvailableJobs = () => {
                 </p>
                 {job.isMultiStop && Array.isArray(job.stops) && job.stops.length > 0 && (
                   <div style={{ fontSize: 12, marginBottom: 8, padding: 8, background: 'var(--gray-50)', borderRadius: 8 }}>
-                    <strong>Stops (optimised order)</strong>
+                    <strong>Suggested order</strong>
+                    <div style={{ fontSize: 11, color: 'var(--gray-500)', marginTop: 4 }}>
+                      Guidance for the corridor — mark rules apply after you accept.
+                    </div>
                     <ol style={{ margin: '6px 0 0 18px', padding: 0 }}>
                       {(job.stops || [])
                         .slice()
@@ -524,16 +579,55 @@ const AvailableJobs = () => {
                   </p>
                 )}
 
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
-                  <button
-                    className="btn btn-primary"
-                    onClick={() => handleAccept(job._id)}
-                    disabled={submitting === job._id}
-                    style={{ flex: 1, minWidth: 120 }}
+                {job.isEnrouteOffer ? (
+                  <div
+                    style={{
+                      marginBottom: 10,
+                      padding: 10,
+                      background: 'rgba(16, 185, 129, 0.08)',
+                      border: '1px solid rgba(16, 185, 129, 0.35)',
+                      borderRadius: 8,
+                      fontSize: 13,
+                    }}
                   >
-                    {submitting === job._id ? '…' : 'Accept job'}
-                  </button>
-                </div>
+                    <strong>En-route add-on</strong>
+                    <div style={{ color: 'var(--gray-600)', marginTop: 4 }}>
+                      Offered because you are already on a delivery on this corridor.
+                      {job.enrouteOfferExpiresAt
+                        ? ` Offer expires ${new Date(job.enrouteOfferExpiresAt).toLocaleTimeString()}.`
+                        : ''}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+                      <button
+                        className="btn btn-primary"
+                        onClick={() => handleAcceptEnroute(job._id)}
+                        disabled={submitting === job._id}
+                        style={{ flex: 1, minWidth: 120 }}
+                      >
+                        {submitting === job._id ? '…' : 'Accept en-route'}
+                      </button>
+                      <button
+                        className="btn btn-secondary"
+                        onClick={() => handleDeclineEnroute(job._id)}
+                        disabled={submitting === job._id}
+                        style={{ flex: 1, minWidth: 120 }}
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+                    <button
+                      className="btn btn-primary"
+                      onClick={() => handleAccept(job._id)}
+                      disabled={submitting === job._id}
+                      style={{ flex: 1, minWidth: 120 }}
+                    >
+                      {submitting === job._id ? '…' : 'Accept job'}
+                    </button>
+                  </div>
+                )}
 
                 {(job.offers || []).length > 0 && (
                   <div

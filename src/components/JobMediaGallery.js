@@ -40,8 +40,28 @@ export function collectJobMedia(job) {
   });
 }
 
-const JobMediaGallery = ({ job, title = 'All media' }) => {
-  const items = useMemo(() => collectJobMedia(job), [job]);
+const JobMediaGallery = ({ job, jobs, title = 'All media' }) => {
+  const items = useMemo(() => {
+    if (Array.isArray(jobs) && jobs.length > 0) {
+      const all = [];
+      jobs.forEach((j) => {
+        const part = collectJobMedia(j);
+        part.forEach((m) => {
+          all.push({
+            ...m,
+            label: j.jobId ? `${m.label} · ${j.jobId}` : m.label,
+          });
+        });
+      });
+      const seen = new Set();
+      return all.filter((m) => {
+        if (!m.url || seen.has(m.url)) return false;
+        seen.add(m.url);
+        return true;
+      });
+    }
+    return collectJobMedia(job);
+  }, [job, jobs]);
   const [lightbox, setLightbox] = useState(null);
 
   return (

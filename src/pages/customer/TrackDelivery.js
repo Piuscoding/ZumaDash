@@ -32,10 +32,23 @@ const TrackDelivery = () => {
   const navigate = useNavigate();
   const [saveMoneyMode, setSaveMoneyMode] = useState('user_choice');
   const [showRemoteEntry, setShowRemoteEntry] = useState(true);
+  const [strictStopSequence, setStrictStopSequence] = useState(false);
   const { user } = useAuth();
   const [job, setJob] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [disputeReasons, setDisputeReasons] = useState([]);
+  const [reportReasonId, setReportReasonId] = useState('');
+  const [reportNote, setReportNote] = useState('');
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportMsg, setReportMsg] = useState('');
+  const [cancelReasons, setCancelReasons] = useState([]);
+  const [cancelReasonId, setCancelReasonId] = useState('');
+  const [cancelNote, setCancelNote] = useState('');
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const [cancelMsg, setCancelMsg] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [proofFile, setProofFile] = useState(null);
@@ -83,6 +96,7 @@ const TrackDelivery = () => {
         const res = await api.get('/api/settings');
         setSaveMoneyMode(res.data.settings?.grouping?.saveMoneyMode || 'user_choice');
         setShowRemoteEntry(res.data.settings?.grouping?.showRemoteEntryOnRiderStops !== false);
+        setStrictStopSequence(res.data.settings?.grouping?.strictStopSequence === true);
       } catch (_) {}
     })();
   }, []);
@@ -122,9 +136,13 @@ const TrackDelivery = () => {
   // Subscribe to live rider position (customer, rider, admin, merchant)
   useEffect(() => {
     if (!job) return undefined;
-    const hasCoords = job.pickup?.coordinates?.lat && job.dropoff?.coordinates?.lat;
-    if (job.locationMode !== 'map' && !hasCoords) return undefined;
-    // Stream while on the way; stop after delivered / clearance / done / cancelled
+    const hasPrimary =
+      job.pickup?.coordinates?.lat != null && job.dropoff?.coordinates?.lat != null;
+    const hasStopCoords =
+      Array.isArray(job.stops) &&
+      job.stops.some((st) => st?.coordinates?.lat != null && st?.coordinates?.lng != null);
+    // Track whenever map mode, primary pins, or any stop has coordinates (mixed/batch)
+    if (job.locationMode !== 'map' && !hasPrimary && !hasStopCoords) return undefined;
     // Stream rider marker/route from LIVE until delivered (picked still in progress)
     if (!['live', 'picked'].includes(job.status)) {
       return undefined;
@@ -168,8 +186,12 @@ const TrackDelivery = () => {
     const riderId = job.rider?._id || job.rider;
     const iAmRider = user.role === 'rider' && String(riderId) === String(user.id || user._id);
     if (!iAmRider) return undefined;
-    const hasCoords = job.pickup?.coordinates?.lat && job.dropoff?.coordinates?.lat;
-    if (job.locationMode !== 'map' && !hasCoords) return undefined;
+    const hasPrimary =
+      job.pickup?.coordinates?.lat != null && job.dropoff?.coordinates?.lat != null;
+    const hasStopCoords =
+      Array.isArray(job.stops) &&
+      job.stops.some((st) => st?.coordinates?.lat != null && st?.coordinates?.lng != null);
+    if (job.locationMode !== 'map' && !hasPrimary && !hasStopCoords) return undefined;
     if (!['live', 'picked'].includes(job.status)) return undefined;
     if (!navigator.geolocation) {
       console.warn('Geolocation not available');
@@ -251,9 +273,31 @@ const TrackDelivery = () => {
     }
   };
 
-  const completeNextStop = async () => {
+  /** Step 2 client mirror: drop needs pickups for same leg done */
+  const pickupsDoneForStop = (stops, stop) => {
+    if (!stop || stop.type !== 'dropoff') return true;
+    const list = Array.isArray(stops) ? stops : [];
+    const jid = stop.jobId != null && stop.jobId !== '' ? String(stop.jobId) : null;
+    const pickups = jid
+      ? list.filter((x) => x.type === 'pickup' && x.jobId != null && String(x.jobId) === jid)
+      : list.filter((x) => x.type === 'pickup');
+    if (!pickups.length) return true;
+    return pickups.every((x) => (x.status || 'pending') === 'completed');
+  };
+
+  const isStopEligibleToMark = (stops, stop) => {
+    if (!stop) return false;
+    if ((stop.status || 'pending') === 'completed') return false;
+    if (stop.type === 'dropoff' && !pickupsDoneForStop(stops, stop)) return false;
+    return true;
+  };
+
+  /**
+   * Step 3 – complete a specific stop (sequence) or next eligible if omitted.
+   * Solo single-stop jobs still use classic status pipeline.
+   */
+  const completeNextStop = async (targetStop) => {
     if (!job) return;
-    // Solo (single pickup + dropoff): use classic status pipeline, not complete-stop
     if (!(job.isMultiStop || job.bundleId || job.batchScoped)) {
       const st = job.status;
       if (st === 'accepted' || st === 'live') {
@@ -262,14 +306,16 @@ const TrackDelivery = () => {
       if (st === 'picked') {
         return updateStatus('pending_clearance');
       }
-      setMessage('Use Start (LIVE) / Mark PICKED / Mark DELIVERED for this job');
+      setMessage('Use Start (LIVE), then Mark PICKED, then Mark DELIVERED for this single-stop job.');
+      return;
+    }
+    if (targetStop && !isStopEligibleToMark(job.stops || [], targetStop)) {
+      setMessage("Mark this parcel's pickup before its drop-off.");
       return;
     }
     setActionLoading(true);
     setMessage('');
     try {
-      // Soft location refresh only — do not block stop completion if GPS times out
-      // (LIVE start still requires GPS via updateStatus). Best-effort share if available.
       if (
         job.locationMode === 'map' ||
         (job.pickup?.coordinates?.lat && job.dropoff?.coordinates?.lat)
@@ -293,7 +339,11 @@ const TrackDelivery = () => {
       if (proofFile) {
         photoUrl = await uploadImage(proofFile, 'zumadash/proof/stop');
       }
-      const res = await api.put(`/api/jobs/${id}/complete-stop`, { photo: photoUrl });
+      const body = { photo: photoUrl };
+      if (targetStop && targetStop.sequence != null) {
+        body.sequence = targetStop.sequence;
+      }
+      const res = await api.put(`/api/jobs/${id}/complete-stop`, body);
       setMessage(res.data.message || 'Stop completed');
       setProofFile(null);
       setProofPreview(null);
@@ -480,6 +530,103 @@ const TrackDelivery = () => {
     }
   };
 
+
+
+  const loadDisputeReasons = async () => {
+    try {
+      const res = await api.get('/api/jobs/dispute-reasons');
+      setDisputeReasons(res.data.reasons || []);
+      if (res.data.reasons?.length && !reportReasonId) {
+        setReportReasonId(res.data.reasons[0].id);
+      }
+    } catch (_) {
+      setDisputeReasons([]);
+    }
+  };
+
+  const openReportPanel = async () => {
+    setReportMsg('');
+    setReportOpen(true);
+    await loadDisputeReasons();
+  };
+
+  const handleReportJob = async () => {
+    if (!job?._id || !reportReasonId) {
+      setReportMsg('Select a reason');
+      return;
+    }
+    if (!window.confirm('Submit a report on this delivery? Support will review.')) return;
+    setReportBusy(true);
+    setReportMsg('');
+    try {
+      const res = await api.post(`/api/jobs/${job._id}/report`, {
+        reasonId: reportReasonId,
+        note: reportNote,
+      });
+      setReportMsg(res.data.message || 'Report submitted');
+      setReportOpen(false);
+      if (typeof fetchJob === 'function') await fetchJob();
+      else window.location.reload();
+    } catch (err) {
+      setReportMsg(err.response?.data?.message || err.message || 'Report failed');
+    } finally {
+      setReportBusy(false);
+    }
+  };
+
+  const loadCancelReasons = async () => {
+    try {
+      const res = await api.get('/api/jobs/cancel-reasons');
+      setCancelReasons(res.data.reasons || []);
+      if (res.data.reasons?.length && !cancelReasonId) {
+        setCancelReasonId(res.data.reasons[0].id);
+      }
+    } catch (_) {
+      setCancelReasons([]);
+    }
+  };
+
+  const openCancelPanel = async () => {
+    setCancelMsg('');
+    setCancelOpen(true);
+    await loadCancelReasons();
+  };
+
+  const handleCancelJob = async () => {
+    if (!job?._id || !cancelReasonId) {
+      setCancelMsg('Select a reason');
+      return;
+    }
+    if (
+      !window.confirm(
+        job?.rider
+          ? 'Cancel this delivery? A rider compensation fine may apply; the rest returns as wallet credit.'
+          : 'Cancel this delivery? Bank payments are returned as wallet credit (VAT may be retained).'
+      )
+    ) {
+      return;
+    }
+    setCancelBusy(true);
+    setCancelMsg('');
+    try {
+      const res = await api.post(`/api/jobs/${job._id}/cancel`, {
+        reasonId: cancelReasonId,
+        note: cancelNote,
+      });
+      setCancelMsg(res.data.message || 'Cancelled');
+      setCancelOpen(false);
+      // refresh job
+      if (typeof fetchJob === 'function') await fetchJob();
+      else if (typeof loadJob === 'function') await loadJob();
+      else window.location.reload();
+    } catch (err) {
+      setCancelMsg(err.response?.data?.message || err.message || 'Cancel failed');
+    } finally {
+      setCancelBusy(false);
+    }
+  };
+
+
   return (
     <div style={{ minHeight: '100vh', background: 'var(--gray-50)' }}>
       <RoleNavbar />
@@ -494,7 +641,71 @@ const TrackDelivery = () => {
           </div>
         )}
 
-        {hasRemaining && (
+        
+        {job && job.status === 'cancelled' && (
+          <div
+            className="card"
+            style={{
+              padding: 14,
+              marginBottom: 14,
+              border: '1px solid #fecaca',
+              background: '#fef2f2',
+            }}
+          >
+            <strong style={{ color: '#991b1b' }}>This delivery was cancelled</strong>
+            {job.cancelInfo?.reasonLabel ? (
+              <p style={{ fontSize: 13, margin: '6px 0 0' }}>Reason: {job.cancelInfo.reasonLabel}</p>
+            ) : null}
+            {job.cancelInfo?.note ? (
+              <p style={{ fontSize: 13, margin: '4px 0 0', color: 'var(--gray-600)' }}>{job.cancelInfo.note}</p>
+            ) : null}
+            {Number(job.cancelInfo?.customerCreditIssued) > 0 ? (
+              <p style={{ fontSize: 13, margin: '6px 0 0' }}>
+                Wallet credit issued: ₦{Number(job.cancelInfo.customerCreditIssued).toLocaleString()}
+                {Number(job.cancelInfo?.vatRetained) > 0
+                  ? ` (VAT retained ₦${Number(job.cancelInfo.vatRetained).toLocaleString()})`
+                  : ''}
+              </p>
+            ) : null}
+            {Number(job.cancelInfo?.riderFineIssued) > 0 ? (
+              <p style={{ fontSize: 13, margin: '4px 0 0' }}>
+                Rider compensation: ₦{Number(job.cancelInfo.riderFineIssued).toLocaleString()}
+              </p>
+            ) : null}
+          </div>
+        )}
+
+        {job && (job.status === 'disputed' || (job.disputeReports || []).some((r) => ['open', 'under_review'].includes(r.status || 'open'))) && (
+          <div
+            className="card"
+            style={{
+              padding: 14,
+              marginBottom: 14,
+              border: '1px solid #fde68a',
+              background: '#fffbeb',
+            }}
+          >
+            <strong style={{ color: '#92400e' }}>Dispute / report open</strong>
+            <p style={{ fontSize: 13, margin: '6px 0 0', color: 'var(--gray-700)' }}>
+              Support is reviewing this delivery. Clearance or further changes may wait until the case is resolved.
+            </p>
+            {(job.disputeReports || [])
+              .filter((r) => ['open', 'under_review'].includes(r.status || 'open'))
+              .map((r, i) => (
+                <p key={r._id || i} style={{ fontSize: 12, margin: '6px 0 0' }}>
+                  {r.reporterRole || 'user'}: {r.reasonLabel || r.reasonId}
+                  {r.note ? ` — ${r.note}` : ''}
+                </p>
+              ))}
+            {job.disputeWindowEndsAt ? (
+              <p style={{ fontSize: 12, margin: '8px 0 0', color: 'var(--gray-500)' }}>
+                Report window ends {new Date(job.disputeWindowEndsAt).toLocaleString()}
+              </p>
+            ) : null}
+          </div>
+        )}
+
+{hasRemaining && (
           <div
             style={{
               position: 'relative',
@@ -631,7 +842,7 @@ const TrackDelivery = () => {
                 dropoff={job.dropoff?.coordinates}
                 stops={Array.isArray(job.stops) ? job.stops : []}
                 routeGeometry={job.routeGeometry || null}
-                activeLegGeometry={isRider ? activeLegGeometry || null : null}
+                activeLegGeometry={activeLegGeometry || job.activeLegGeometry || null}
                 riderLocation={liveLoc || job.riderLastLocation}
                 riderMarkerUrl={mapMeta.riderMarkerUrl}
                 tileUrl={mapMeta.tileUrl}
@@ -730,7 +941,9 @@ const TrackDelivery = () => {
             </div>
             {(job.isMultiStop || job.batchScoped) && Array.isArray(job.stops) && job.stops.length > 0 && (
               <div style={{ marginTop: 12, padding: 12, background: 'var(--gray-50)', borderRadius: 8 }}>
-                <strong style={{ fontSize: 13 }}>{job.batchScoped ? 'Batch stops' : 'All stops'}</strong>
+                <strong style={{ fontSize: 13 }}>
+                  {job.batchScoped ? 'Batch stops · suggested order' : 'Stops · suggested order'}
+                </strong>
                 <ol style={{ margin: '8px 0 0', paddingLeft: 18 }}>
                   {job.stops
                     .slice()
@@ -789,7 +1002,9 @@ const TrackDelivery = () => {
                 )}
               </div>
             )}
-            {job.merchantSelfBooking ? (
+                        {/* Rider on grouped trip: money is only the green trip summary above — hide conflicting single-leg card */}
+            {!(isRider && (job.batchScoped || job.bundleId)) && (
+            job.merchantSelfBooking ? (
               <div
                 style={{
                   marginTop: 4,
@@ -850,41 +1065,129 @@ const TrackDelivery = () => {
               >
                 <div style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 6 }}>
                   {job.paymentMethod === 'bank_transfer' ? 'Bank transfer' : 'Cash on delivery'}
-                  {job.agreedPrice ? ' · Agreed' : ' · Listed'}
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14, marginBottom: 4 }}>
-                  <span>Amount</span>
-                  <strong>
-                    ₦{(Number(job.agreedPrice) || Number(job.suggestedPrice) || 0).toLocaleString()}
-                  </strong>
-                </div>
-                {Number(job.vatAmount) > 0 && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14, marginBottom: 4 }}>
-                    <span>VAT ({job.vatPercentUsed || 0}%)</span>
-                    <strong>₦{Number(job.vatAmount).toLocaleString()}</strong>
-                  </div>
-                )}
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    fontSize: 15,
-                    fontWeight: 800,
-                    marginTop: 6,
-                    paddingTop: 8,
-                    borderTop: '1px solid #e2e8f0',
-                  }}
-                >
-                  <span>Total to pay</span>
-                  <span style={{ color: 'var(--primary)' }}>
-                    ₦{(
-                      Number(job.totalPayable) ||
-                      (Number(job.agreedPrice) || Number(job.suggestedPrice) || 0) +
-                        (Number(job.vatAmount) || 0)
-                    ).toLocaleString()}
-                  </span>
-                </div>
+
+            {job.matchSource === 'enroute' && (
+              <div
+                style={{
+                  marginBottom: 12,
+                  padding: '10px 12px',
+                  background: 'rgba(16, 185, 129, 0.08)',
+                  border: '1px solid rgba(16, 185, 129, 0.3)',
+                  borderRadius: 8,
+                  fontSize: 13,
+                }}
+              >
+                Matched <strong>en-route</strong>
+                {job.enrouteDiscountPercentApplied != null
+                  ? ` · ${job.enrouteDiscountPercentApplied}% discount applied`
+                  : ''}
+                {job.originalSoloPrice != null && job.finalGroupedPrice != null
+                  ? ` · ₦${Number(job.originalSoloPrice).toLocaleString()} → ₦${Number(job.finalGroupedPrice).toLocaleString()}`
+                  : ''}
               </div>
+            )}
+
+                  {job.finalGroupedPrice != null || job.poolStatus === 'grouped' || job.bundleId
+                    ? ' · Grouped price'
+                    : job.agreedPrice
+                      ? ' · Agreed'
+                      : ' · Listed'}
+                </div>
+                {(() => {
+                  const original = Number(job.originalSoloPrice) || 0;
+                  const grouped =
+                    Number(job.finalGroupedPrice) ||
+                    Number(job.agreedPrice) ||
+                    Number(job.suggestedPrice) ||
+                    0;
+                  const isGrouped =
+                    job.finalGroupedPrice != null ||
+                    job.poolStatus === 'grouped' ||
+                    !!job.bundleId;
+                  const price = isGrouped
+                    ? grouped
+                    : Number(job.agreedPrice) || Number(job.suggestedPrice) || 0;
+                  const vat = Number(job.vatAmount) || 0;
+                  const paid = Number(job.amountPaid) || 0;
+                  const totalPay =
+                    job.paymentMethod === 'bank_transfer'
+                      ? Math.max(0, price + vat - paid)
+                      : price + vat;
+                  return (
+                    <>
+                      {isGrouped && original > 0 && original !== price && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            fontSize: 13,
+                            marginBottom: 4,
+                            color: 'var(--gray-500)',
+                          }}
+                        >
+                          <span>Before discount</span>
+                          <span>₦{original.toLocaleString()}</span>
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14, marginBottom: 4 }}>
+                        <span>{isGrouped ? 'Grouped amount' : 'Amount'}</span>
+                        <strong>₦{price.toLocaleString()}</strong>
+                      </div>
+                      {vat > 0 && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14, marginBottom: 4 }}>
+                          <span>VAT ({job.vatPercentUsed || 0}%)</span>
+                          <strong>₦{vat.toLocaleString()}</strong>
+                        </div>
+                      )}
+                      {job.paymentMethod === 'bank_transfer' && paid > 0 && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            fontSize: 13,
+                            marginBottom: 4,
+                            color: 'var(--gray-500)',
+                          }}
+                        >
+                          <span>Already paid</span>
+                          <span>₦{paid.toLocaleString()}</span>
+                        </div>
+                      )}
+                      {isGrouped &&
+                        Number(job.creditIssued) > 0 &&
+                        job.paymentMethod === 'bank_transfer' && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              fontSize: 13,
+                              marginBottom: 4,
+                              color: 'var(--gray-600)',
+                            }}
+                          >
+                            <span>Wallet credit</span>
+                            <span>₦{Number(job.creditIssued).toLocaleString()}</span>
+                          </div>
+                        )}
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          fontSize: 15,
+                          fontWeight: 800,
+                          marginTop: 6,
+                          paddingTop: 8,
+                          borderTop: '1px solid #e2e8f0',
+                        }}
+                      >
+                        <span>{job.paymentMethod === 'cash' ? 'Pay on delivery' : 'Total to pay'}</span>
+                        <span style={{ color: 'var(--primary)' }}>₦{totalPay.toLocaleString()}</span>
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            )
             )}
             {job.rider && (
               <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -900,7 +1203,19 @@ const TrackDelivery = () => {
           </div>
         </div>
 
-                <JobMediaGallery job={job} title="All media" />
+                <JobMediaGallery
+                  job={job}
+                  jobs={
+                    isRider && Array.isArray(job.batchMediaJobs) && job.batchMediaJobs.length > 0
+                      ? job.batchMediaJobs
+                      : undefined
+                  }
+                  title={
+                    isRider && Array.isArray(job.batchMediaJobs) && job.batchMediaJobs.length > 1
+                      ? 'All media (grouped trip)'
+                      : 'All media'
+                  }
+                />
 
         {/* Step 9 – Save Money pool waiting (customer only; mode-aware messages) */}
         {isCustomer && job.poolStatus === 'waiting' && (
@@ -925,6 +1240,156 @@ const TrackDelivery = () => {
         )}
 
         {/* NOW-15 customer offers – hidden while still in Save Money pool */}
+        
+        {isCustomerUser &&
+          (
+            (
+              !job.rider &&
+              ['pending_offers', 'pending_payment_approval'].includes(job.status)
+            ) ||
+            (
+              job.rider &&
+              ['accepted', 'live'].includes(job.status) &&
+              job.paymentMethod === 'bank_transfer'
+            )
+          ) && (
+            <div className="card" style={{ padding: 14, marginBottom: 14 }}>
+              <strong style={{ fontSize: 14 }}>Cancel delivery</strong>
+              <p style={{ fontSize: 13, color: 'var(--gray-600)', margin: '6px 0 10px' }}>
+                {!job.rider
+                  ? 'Available before a rider accepts. Bank transfers return as wallet credit (not cash). COD cancels with nothing to refund.'
+                  : 'A rider is already on this job. Cancelling credits your wallet minus an admin-set rider compensation fine. COD cannot be cancelled after accept.'}
+              </p>
+              {!cancelOpen ? (
+                <button type="button" className="btn btn-secondary" onClick={openCancelPanel}>
+                  Cancel delivery
+                </button>
+              ) : (
+                <div>
+                  <div className="form-group">
+                    <label>Reason</label>
+                    <select
+                      value={cancelReasonId}
+                      onChange={(e) => setCancelReasonId(e.target.value)}
+                    >
+                      {(cancelReasons || []).map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label>Note (optional)</label>
+                    <textarea
+                      rows={2}
+                      value={cancelNote}
+                      onChange={(e) => setCancelNote(e.target.value)}
+                      placeholder="Optional details"
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={cancelBusy}
+                      onClick={handleCancelJob}
+                    >
+                      {cancelBusy ? 'Cancelling…' : 'Confirm cancel'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={cancelBusy}
+                      onClick={() => setCancelOpen(false)}
+                    >
+                      Back
+                    </button>
+                  </div>
+                </div>
+              )}
+              {cancelMsg ? (
+                <p style={{ fontSize: 13, marginTop: 8, color: 'var(--gray-700)' }}>{cancelMsg}</p>
+              ) : null}
+            </div>
+          )}
+
+        {job &&
+          user &&
+          ['delivered', 'pending_clearance', 'completed', 'disputed'].includes(job.status) &&
+          (isCustomerUser ||
+            (user.role === 'rider' && job.rider && String(job.rider._id || job.rider) === String(user._id)) ||
+            user.role === 'merchant') &&
+          (!job.disputeWindowEndsAt || new Date(job.disputeWindowEndsAt).getTime() > Date.now()) &&
+          !(job.disputeReports || []).some(
+            (r) =>
+              String(r.reporter?._id || r.reporter) === String(user._id) &&
+              ['open', 'under_review'].includes(r.status || 'open')
+          ) && (
+            <div className="card" style={{ padding: 14, marginBottom: 14 }}>
+              <strong style={{ fontSize: 14 }}>Report delivery</strong>
+              <p style={{ fontSize: 13, color: 'var(--gray-600)', margin: '6px 0 10px' }}>
+                Available for a limited time after delivery
+                {job.disputeWindowEndsAt
+                  ? ` (until ${new Date(job.disputeWindowEndsAt).toLocaleString()})`
+                  : ''}
+                . This opens a case for support — it is not a cancel.
+              </p>
+              {!reportOpen ? (
+                <button type="button" className="btn btn-secondary" onClick={openReportPanel}>
+                  Report delivery
+                </button>
+              ) : (
+                <div>
+                  <div className="form-group">
+                    <label>Reason</label>
+                    <select
+                      value={reportReasonId}
+                      onChange={(e) => setReportReasonId(e.target.value)}
+                    >
+                      {(disputeReasons || []).map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label>Details (optional)</label>
+                    <textarea
+                      rows={3}
+                      value={reportNote}
+                      onChange={(e) => setReportNote(e.target.value)}
+                      placeholder="Describe what went wrong"
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={reportBusy}
+                      onClick={handleReportJob}
+                    >
+                      {reportBusy ? 'Submitting…' : 'Submit report'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={reportBusy}
+                      onClick={() => setReportOpen(false)}
+                    >
+                      Back
+                    </button>
+                  </div>
+                </div>
+              )}
+              {reportMsg ? (
+                <p style={{ fontSize: 13, marginTop: 8 }}>{reportMsg}</p>
+              ) : null}
+            </div>
+          )}
+
+
         {isCustomer && job.status === 'pending_offers' && job.poolStatus !== 'waiting' && (
           <div className="card" style={{ marginTop: 12 }}>
             <h3 style={{ fontSize: 15, marginBottom: 12 }}>Rider offers</h3>
@@ -1055,16 +1520,21 @@ const TrackDelivery = () => {
           <div className="card" style={{ marginTop: 12 }}>
             <h3 style={{ fontSize: 15, marginBottom: 12 }}>
               {job.batchScoped
-                ? 'Batch stops (in order)'
+                ? 'Batch stops'
                 : usesSequentialStops
-                  ? 'Stops (in order)'
+                  ? 'Stops'
                   : 'Update status'}
             </h3>
             {(usesSequentialStops) &&
             Array.isArray(job.stops) &&
             job.stops.length > 0 ? (
               <>
-                <ol style={{ margin: '0 0 12px', paddingLeft: 18 }}>
+                <p style={{ fontSize: 12, color: 'var(--gray-500)', margin: '0 0 10px' }}>
+                  {strictStopSequence
+                    ? 'Strict sequence is on: mark only the next suggested stop. Drop-offs still need that parcel’s pickup first.'
+                    : 'Next suggested is highlighted. You may mark any unlocked stop. Drop-offs unlock after that parcel’s pickup.'}
+                </p>
+                <ol style={{ margin: '0 0 12px', paddingLeft: 18, listStyle: 'none' }}>
                   {job.stops
                     .slice()
                     .sort((a, b) => (a.sequence || 0) - (b.sequence || 0))
@@ -1079,29 +1549,46 @@ const TrackDelivery = () => {
                         (nextPending.sequence === st.sequence ||
                           (String(nextPending.description || '') === String(st.description || '') &&
                             nextPending.type === st.type));
+                      const baseEligible = !done && isStopEligibleToMark(job.stops, st);
+                      const eligible =
+                        baseEligible && (!strictStopSequence || isNext);
+                      const blockedDrop =
+                        !done && st.type === 'dropoff' && !pickupsDoneForStop(job.stops, st);
+                      const blockedStrict =
+                        !done &&
+                        baseEligible &&
+                        strictStopSequence &&
+                        !isNext;
+                      const num = st.sequence != null ? ` #${st.sequence}` : '';
                       return (
                         <li
                           key={i}
                           style={{
-                            marginBottom: 8,
+                            marginBottom: 10,
                             fontSize: 13,
                             opacity: done ? 0.55 : 1,
                             fontWeight: isNext ? 700 : 400,
                             color: done ? 'var(--gray-500)' : isNext ? 'var(--primary)' : 'inherit',
+                            background: isNext && !done ? 'rgba(16, 185, 129, 0.08)' : 'var(--gray-50)',
+                            borderRadius: 10,
+                            padding: '10px 12px',
+                            border: isNext && !done ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid var(--gray-200)',
                           }}
                         >
-                          <span style={{ textTransform: 'capitalize' }}>{st.type}</span>
-                          {st.sequence != null ? ` #${st.sequence}` : ''}: {(st.description || '—').slice(0, 72)}
-                          {done ? ' · Done' : isNext ? ' · Next' : ''}
+                          <div style={{ marginBottom: eligible || blockedDrop ? 8 : 0 }}>
+                            <span style={{ textTransform: 'capitalize' }}>{st.type}</span>
+                            {num}: {(st.description || '—').slice(0, 72)}
+                            {done ? ' · Done' : isNext ? ' · Next suggested' : ''}
+                          </div>
                           {showRemoteEntry &&
                             (st.entryJunction || st.ward) &&
-                            (
+                            !done && (
                               <div
                                 style={{
                                   fontSize: 12,
                                   fontWeight: 400,
                                   color: 'var(--gray-600)',
-                                  marginTop: 2,
+                                  marginBottom: 6,
                                 }}
                               >
                                 {st.entryJunction ? (
@@ -1114,12 +1601,49 @@ const TrackDelivery = () => {
                                 )}
                               </div>
                             )}
+                          {!done && eligible && (
+                            <button
+                              type="button"
+                              className={isNext ? 'btn btn-primary' : 'btn btn-secondary'}
+                              style={{ padding: '6px 12px', fontSize: 12 }}
+                              disabled={actionLoading || job.status === 'accepted'}
+                              title={
+                                job.status === 'accepted'
+                                  ? 'Start LIVE first'
+                                  : isNext
+                                    ? 'Next suggested stop'
+                                    : 'Eligible — mark when ready'
+                              }
+                              onClick={() => completeNextStop(st)}
+                            >
+                              {actionLoading
+                                ? '…'
+                                : st.type === 'pickup'
+                                  ? `Mark pickup${num} done`
+                                  : `Mark drop-off${num} done`}
+                            </button>
+                          )}
+                          {!done && blockedDrop && (
+                            <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                              Unlock after this parcel’s pickup is marked.
+                            </div>
+                          )}
+                          {!done && blockedStrict && (
+                            <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                              Strict sequence: mark the next suggested stop first.
+                            </div>
+                          )}
                         </li>
                       );
                     })}
                 </ol>
+                {job.stops.every((st) => (st.status || 'pending') === 'completed') && (
+                  <p style={{ fontSize: 13, color: 'var(--gray-600)', margin: '0 0 12px' }}>
+                    All stops marked. Waiting for clearance if payment is still pending.
+                  </p>
+                )}
                 <div style={{ marginBottom: 12 }}>
-                  <label style={{ fontSize: 13, fontWeight: 500 }}>Proof photo</label>
+                  <label style={{ fontSize: 13, fontWeight: 500 }}>Proof photo (optional unless required)</label>
                   <input type="file" accept="image/*" onChange={onProofSelect} style={{ display: 'block', marginTop: 6 }} />
                   {proofPreview && (
                     <img src={proofPreview} alt="preview" style={{ width: 100, height: 100, objectFit: 'cover', borderRadius: 8, marginTop: 8 }} />
@@ -1131,28 +1655,10 @@ const TrackDelivery = () => {
                       {actionLoading ? '…' : 'Start (LIVE)'}
                     </button>
                   )}
-                  {job.stops.some((st) => (st.status || 'pending') === 'pending') && (
-                    <button
-                      className="btn btn-primary"
-                      onClick={completeNextStop}
-                      disabled={actionLoading || job.status === 'accepted'}
-                      title={job.status === 'accepted' ? 'Start LIVE first' : undefined}
-                    >
-                      {actionLoading
-                        ? '…'
-                        : (() => {
-                            const n = job.stops
-                              .slice()
-                              .sort((a, b) => (a.sequence || 0) - (b.sequence || 0))
-                              .find((x) => (x.status || 'pending') === 'pending');
-                            if (!n) return 'Complete stop';
-                            const num = n.sequence != null ? ` #${n.sequence}` : '';
-                            return n.type === 'pickup' ? `Mark pickup${num} done` : `Mark drop-off${num} done`;
-                          })()}
-                    </button>
-                  )}
                 </div>
               </>
+            ) : usesSequentialStops ? (
+              <p style={{ fontSize: 13, color: 'var(--gray-500)' }}>No stop list on this job yet.</p>
             ) : (
               <>
                 <div style={{ marginBottom: 12 }}>
@@ -1207,7 +1713,7 @@ const TrackDelivery = () => {
             dropoff={job.dropoff?.coordinates}
             stops={Array.isArray(job.stops) ? job.stops : []}
             routeGeometry={job.routeGeometry || null}
-            activeLegGeometry={isRider ? activeLegGeometry || null : null}
+            activeLegGeometry={activeLegGeometry || job.activeLegGeometry || null}
             riderLocation={liveLoc || job.riderLastLocation}
             riderMarkerUrl={mapMeta.riderMarkerUrl}
             tileUrl={mapMeta.tileUrl}

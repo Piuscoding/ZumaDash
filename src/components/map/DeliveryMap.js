@@ -144,10 +144,10 @@ const DeliveryMap = ({
       });
     }
     return L.divIcon({
-      className: '',
-      html: `<div style="width:18px;height:18px;background:#2563eb;border:3px solid #fff;border-radius:50%;box-shadow:0 1px 6px rgba(0,0,0,.4)"></div>`,
-      iconSize: [18, 18],
-      iconAnchor: [9, 9],
+      className: 'zumadash-rider-fallback',
+      html: `<div style="font-size:28px;line-height:1;filter:drop-shadow(0 1px 4px rgba(0,0,0,.45));transform:translateY(-4px)">🛵</div>`,
+      iconSize: [28, 28],
+      iconAnchor: [14, 14],
     });
   }, [riderMarkerUrl]);
 

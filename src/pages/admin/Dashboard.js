@@ -435,20 +435,50 @@ const AdminDashboard = () => {
   const disputeAction = async (id, action) => {
     const note = window.prompt('Note (optional):') || '';
     let amount;
-    if (action === 'resolve_partial') {
-      const raw = window.prompt('Partial amount to pay rider (₦):');
+    let customerAmount;
+    let riderAmount;
+    if (action === 'resolve_partial' || action === 'credit_customer' || action === 'pay_rider') {
+      const label =
+        action === 'credit_customer'
+          ? 'Wallet credit for customer (₦):'
+          : action === 'pay_rider'
+            ? 'Amount to add to rider available balance (₦):'
+            : 'Partial amount to pay rider (₦):';
+      const raw = window.prompt(label);
       amount = Number(raw);
       if (!amount || amount <= 0) {
-        setMessage('Partial resolve needs a positive amount');
+        setMessage('A positive amount is required');
+        return;
+      }
+    }
+    if (action === 'split') {
+      customerAmount = Number(window.prompt('Customer wallet credit (₦, 0 ok):') || 0);
+      riderAmount = Number(window.prompt('Rider available credit (₦, 0 ok):') || 0);
+      if (customerAmount < 0 || riderAmount < 0 || (customerAmount <= 0 && riderAmount <= 0)) {
+        setMessage('Enter at least one positive amount for split');
         return;
       }
     }
     if (action === 'resolve_requeue') {
       if (!window.confirm('Requeue this job for new offers? Current rider will be unassigned.')) return;
     }
+    if (action === 'reject') {
+      if (!window.confirm('Reject/close reports with no payout?')) return;
+    }
     try {
-      const res = await api.put(`/api/admin/jobs/${id}/dispute`, { action, note, amount });
-      setMessage(res.data.message || 'Dispute updated');
+      const res = await api.put(`/api/admin/jobs/${id}/dispute`, {
+        action,
+        note,
+        amount,
+        customerAmount,
+        riderAmount,
+      });
+      const extra = [];
+      if (res.data.customerCredit) extra.push(`customer ₦${Number(res.data.customerCredit).toLocaleString()}`);
+      if (res.data.riderPay) extra.push(`rider ₦${Number(res.data.riderPay).toLocaleString()}`);
+      setMessage(
+        (res.data.message || 'Dispute updated') + (extra.length ? ` (${extra.join(', ')})` : '')
+      );
       fetchData();
     } catch (err) { setMessage(err.response?.data?.message || 'Failed'); }
   };
@@ -1302,6 +1332,14 @@ const AdminDashboard = () => {
                               <li key={i}>
                                 {(st.type || 'stop')}
                                 {st.sequence != null ? ` #${st.sequence}` : ''}: {st.description || '—'}
+                                {st.outOfSequence ? (
+                                  <span style={{ color: '#b45309', marginLeft: 6, fontWeight: 600 }}>
+                                    · Completed out of suggested order
+                                    {st.suggestedSequenceAtTime != null
+                                      ? ` (suggested #${st.suggestedSequenceAtTime})`
+                                      : ''}
+                                  </span>
+                                ) : null}
                               </li>
                             ))}
                         </ol>
@@ -1311,7 +1349,11 @@ const AdminDashboard = () => {
                       <div key={i} style={{ padding: '8px 0', borderBottom: '1px solid var(--gray-200)', fontSize: 13 }}>
                         <strong>{String(h.status || '').replace(/_/g, ' ')}</strong>
                         <div style={{ color: 'var(--gray-500)' }}>{h.timestamp ? new Date(h.timestamp).toLocaleString() : ''}{h.updatedBy?.name ? ` · ${h.updatedBy.name}` : ''}</div>
-                        {h.note && <div>{h.note}</div>}
+                        {h.note && (
+                          <div style={String(h.note).includes('out of suggested order') ? { color: '#b45309' } : undefined}>
+                            {h.note}
+                          </div>
+                        )}
                         {h.photo && <a href={h.photo} target="_blank" rel="noreferrer">Media</a>}
                       </div>
                     ))}
@@ -1328,10 +1370,31 @@ const AdminDashboard = () => {
                     <strong>{j.jobId}</strong> <span className="badge badge-danger">{j.status}</span>
                     <p style={{ fontSize: 13, color: 'var(--gray-500)' }}>{j.customer?.name} → {j.rider?.name || '—'}</p>
                     {j.freezeReason && <p style={{ fontSize: 12, color: 'var(--danger)' }}>{j.freezeReason}</p>}
+                    {j.disputeWindowEndsAt && (
+                      <p style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                        Report window ends {new Date(j.disputeWindowEndsAt).toLocaleString()}
+                      </p>
+                    )}
+                    {(j.disputeReports || []).length > 0 && (
+                      <div style={{ fontSize: 12, marginTop: 8, padding: 8, background: 'var(--gray-50)', borderRadius: 8 }}>
+                        <strong>Reports</strong>
+                        {(j.disputeReports || []).map((r, idx) => (
+                          <div key={r._id || idx} style={{ marginTop: 6 }}>
+                            <span className="badge">{r.status || 'open'}</span>{' '}
+                            {r.reporterRole}: {r.reasonLabel || r.reasonId}
+                            {r.note ? ` — ${r.note}` : ''}
+                            {r.reporter?.name ? ` (${r.reporter.name})` : ''}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
-                      <button className="btn btn-primary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'resolve_pay_rider')}>Pay rider + complete</button>
-                      <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'resolve_refund_customer')}>Customer side</button>
-                      <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'resolve_partial')}>Partial pay</button>
+                      <button className="btn btn-primary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'credit_customer')}>Wallet credit customer</button>
+                      <button className="btn btn-primary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'pay_rider')}>Pay rider available</button>
+                      <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'split')}>Split credit</button>
+                      <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'reject')}>Reject report</button>
+                      <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'release_clearance')}>Unfreeze only</button>
+                      <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'resolve_pay_rider')}>Legacy: pay rider + complete</button>
                       <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'resolve_requeue')}>Requeue offers</button>
                       <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => openJobTimeline(j._id)}>Details</button>
                     </div>
@@ -1528,8 +1591,29 @@ const AdminDashboard = () => {
                                   <div style={{ fontSize: 13 }}>
                                     Trip total ₦{(j.tripTotalCollected || 0).toLocaleString()} · Rider trip earning ₦
                                     {(j.tripRiderEarning || 0).toLocaleString()}
+                                    {Number(j.tripCashToCollect) > 0
+                                      ? ` · COD cash with rider ₦${Number(j.tripCashToCollect).toLocaleString()}`
+                                      : ''}
                                     {' · '}
-                                    {j.paymentMethod === 'bank_transfer' ? 'Bank' : 'COD'}
+                                    {j.paymentMethod === 'bank_transfer' ? 'Bank' : 'COD / mixed'}
+                                  </div>
+                                  <div style={{ fontSize: 13, fontWeight: 600, marginTop: 4 }}>
+                                    Clear to available ₦
+                                    {(
+                                      j.tripPendingHold != null
+                                        ? Number(j.tripPendingHold)
+                                        : Math.max(
+                                            0,
+                                            (Number(j.tripRiderEarning) || 0) -
+                                              Math.min(
+                                                Number(j.tripCashToCollect) || 0,
+                                                Number(j.tripRiderEarning) || 0
+                                              )
+                                          )
+                                    ).toLocaleString()}
+                                    {Number(j.tripCashToCollect) > 0
+                                      ? ' (earning − COD cash already collected)'
+                                      : ''}
                                   </div>
                                   <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 4 }}>
                                     Legs: {(j.jobIds || []).join(', ')}
@@ -1759,7 +1843,16 @@ const AdminDashboard = () => {
                           {h.updatedBy?.name ? ` · ${h.updatedBy.name}` : ''}
                           {h.updatedBy?.role ? ` (${h.updatedBy.role})` : ''}
                         </div>
-                        {h.note && <div style={{ marginTop: 4 }}>{h.note}</div>}
+                        {h.note && (
+                          <div
+                            style={{
+                              marginTop: 4,
+                              color: String(h.note).includes('out of suggested order') ? '#b45309' : undefined,
+                            }}
+                          >
+                            {h.note}
+                          </div>
+                        )}
                         {h.photo && (
                           <a href={h.photo} target="_blank" rel="noreferrer" style={{ fontSize: 12 }}>View media</a>
                         )}

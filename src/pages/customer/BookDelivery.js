@@ -132,15 +132,25 @@ const BookDelivery = ({ adminMode = false } = {}) => {
         const bd = res.data.settings?.bankDetails;
         const g = res.data.settings?.grouping;
         if (g) {
+          const floor = Number(g.textModeFloor) || 1500;
           setGroupingFees({
             perAdditionalPickupFee: Number(g.perAdditionalPickupFee) || 400,
             perAdditionalDropoffFee: Number(g.perAdditionalDropoffFee) || 300,
             maxStopsPerPrivateTrip: Number(g.maxStopsPerPrivateTrip) || 5,
-            textModeFloor: Number(g.textModeFloor) || 1500,
+            textModeFloor: floor,
             saveMoneyMode: g.saveMoneyMode || 'user_choice',
             maxWaitMinutesCustomerCanChoose: Number(g.maxWaitMinutesCustomerCanChoose) || 30,
             automaticPoolWindowMinutes: Number(g.automaticPoolWindowMinutes) || 12,
             saveMoneyDiscountPercent: Number(g.saveMoneyDiscountPercent) || 45,
+            walletCreditExpiryDays: Number(g.walletCreditExpiryDays) > 0 ? Number(g.walletCreditExpiryDays) : 90,
+          });
+          // Surface text-mode floor on the price field as soon as settings load
+          setSoloBasePrice((prev) => (Number(prev) < floor ? floor : prev));
+          setForm((f) => {
+            if (Number(f.suggestedPrice) < floor) {
+              return { ...f, suggestedPrice: floor };
+            }
+            return f;
           });
         }
 
@@ -596,10 +606,11 @@ const BookDelivery = ({ adminMode = false } = {}) => {
   const goNextFromStep2 = () => {
     if (!adminMode) {
       const price = Number(form.suggestedPrice);
-      // Text mode only: hard minimum ₦1,500. Map mode may use admin formula below ₦1,500.
+      const floor = Number(groupingFees.textModeFloor) || 1500;
+      // Text mode: admin text-mode floor. Map mode may price below floor via map formula.
       if (bookingMode !== 'map') {
-        if (Number.isNaN(price) || price < 1500) {
-          setPriceError('Price cannot go below ₦1,500');
+        if (Number.isNaN(price) || price < floor) {
+          setPriceError(`Price cannot go below ₦${floor.toLocaleString()} (text-mode minimum)`);
           return;
         }
       } else if (Number.isNaN(price) || price <= 0) {
@@ -1407,10 +1418,18 @@ const BookDelivery = ({ adminMode = false } = {}) => {
                     if (extraStops.length > 0) return;
                     setPriceError('');
                     handleChange(e);
-                    const v = Math.round(Number(e.target.value) || 0);
+                    let v = Math.round(Number(e.target.value) || 0);
+                    const floor = Number(groupingFees.textModeFloor) || 1500;
+                    if (bookingMode !== 'map' && !adminMode && v > 0 && v < floor) {
+                      setPriceError(`Minimum ₦${floor.toLocaleString()} in text mode`);
+                    }
                     setSoloBasePrice(v);
                   }}
-                  min={adminMode ? 1 : 1}
+                  min={
+                    adminMode || bookingMode === 'map'
+                      ? 1
+                      : Number(groupingFees.textModeFloor) || 1500
+                  }
                   readOnly={
                     (bookingMode === 'map' && mapQuote?.locationMode === 'map') ||
                     extraStops.length > 0
@@ -1433,10 +1452,10 @@ const BookDelivery = ({ adminMode = false } = {}) => {
                     {bookingMode === 'map' && mapQuote?.locationMode === 'map'
                       ? 'Map price (includes additional stops when set).'
                       : extraStops.length > 0
-                        ? 'Price includes additional stops (not editable).'
+                        ? `Price includes additional stops + text-mode floor ₦${Number(groupingFees.textModeFloor || 1500).toLocaleString()} (not editable).`
                         : adminMode
                           ? 'Admin booking — no minimum enforced here.'
-                          : 'Minimum ₦1,500 in text mode.'}
+                          : `Minimum ₦${Number(groupingFees.textModeFloor || 1500).toLocaleString()} in text mode.`}
                   </small>
                 )}
               </div>
