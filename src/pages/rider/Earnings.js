@@ -139,7 +139,7 @@ const Earnings = () => {
     setBankMsg('');
     try {
       await api.put('/api/users/rider-bank', bankForm);
-      setBankMsg('Bank details submitted for admin review');
+      setBankMsg('Bank details submitted for system review');
       if (loadUser) await loadUser();
     } catch (err) {
       setBankMsg(err.response?.data?.message || 'Failed to save bank');
@@ -367,7 +367,7 @@ const Earnings = () => {
         >
           <h3 style={{ fontSize: 14, marginBottom: 6 }}>How balances work</h3>
           <p style={{ fontSize: 13, color: 'var(--gray-700)', lineHeight: 1.5, margin: 0 }}>
-            After you mark delivered, earnings sit in pending clearance until admin approves. Then
+            After you mark delivered, earnings sit in pending clearance until the system approves. Then
             they move to available for withdraw. COD commission is owed and blocks withdraw until
             settled. A ₦{WITHDRAW_FEE} fee is charged on every withdraw.
           </p>

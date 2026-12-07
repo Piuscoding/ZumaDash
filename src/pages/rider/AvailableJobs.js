@@ -211,39 +211,43 @@ const AvailableJobs = () => {
       setMessage(err.response?.data?.message || err.message || 'Failed to accept job');
     } finally {
       setSubmitting(null);
- 
+    }
+  };
+
   const handleAcceptEnroute = async (jobId) => {
     setSubmitting(jobId);
-    setError('');
+    setMessage('');
     try {
+      const job = jobs.find((j) => j._id === jobId);
       const body = {};
-      if (navigator.geolocation) {
+      if (job?.locationMode === 'map' || job?.matchSource === 'enroute') {
         try {
-          const pos = await new Promise((resolve, reject) => {
-            navigator.geolocation.getCurrentPosition(resolve, reject, {
-              enableHighAccuracy: true,
-              timeout: 8000,
+          if (navigator.geolocation) {
+            const pos = await new Promise((resolve, reject) => {
+              navigator.geolocation.getCurrentPosition(resolve, reject, {
+                enableHighAccuracy: true,
+                timeout: 8000,
+              });
             });
-          });
-          body.lat = pos.coords.latitude;
-          body.lng = pos.coords.longitude;
+            body.lat = pos.coords.latitude;
+            body.lng = pos.coords.longitude;
+          }
         } catch (_) {
-          /* optional GPS for map jobs */
+          /* GPS optional for text corridor jobs */
         }
       }
       const res = await api.post(`/api/jobs/${jobId}/accept-enroute`, body);
-      setJobs((prev) => prev.filter((j) => j._id !== jobId));
+      setJobs((prev) => prev.filter((j) => String(j._id) !== String(jobId)));
       const finalP = res.data?.finalPrice;
       const msg =
         finalP != null
           ? `En-route job accepted. Customer price ₦${Number(finalP).toLocaleString()}.`
           : res.data?.message || 'En-route job accepted';
       setMessage(msg);
-      if (res.data?.job?._id) {
-        // Stay on jobs list; rider continues host run then add-on
-      }
+      await fetchJobs();
+      await fetchTrips();
     } catch (err) {
-      setError(err.response?.data?.message || err.message || 'Could not accept en-route offer');
+      setMessage(err.response?.data?.message || err.message || 'Could not accept en-route offer');
     } finally {
       setSubmitting(null);
     }
@@ -251,19 +255,17 @@ const AvailableJobs = () => {
 
   const handleDeclineEnroute = async (jobId) => {
     setSubmitting(jobId);
-    setError('');
+    setMessage('');
     try {
       await api.post(`/api/jobs/${jobId}/decline-enroute`);
-      setJobs((prev) => prev.filter((j) => j._id !== jobId));
+      setJobs((prev) => prev.filter((j) => String(j._id) !== String(jobId)));
       setMessage('En-route offer declined');
+      await fetchJobs();
     } catch (err) {
-      setError(err.response?.data?.message || err.message || 'Could not decline offer');
+      setMessage(err.response?.data?.message || err.message || 'Could not decline offer');
     } finally {
       setSubmitting(null);
     }
-  };
-
-   }
   };
 
   const openDetail = async (jobId) => {
@@ -579,7 +581,7 @@ const AvailableJobs = () => {
                   </p>
                 )}
 
-                {job.isEnrouteOffer ? (
+                {job.isEnrouteOffer || job.matchSource === 'enroute' || job.enrouteOfferStatus === 'offered' ? (
                   <div
                     style={{
                       marginBottom: 10,
@@ -599,6 +601,7 @@ const AvailableJobs = () => {
                     </div>
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
                       <button
+                        type="button"
                         className="btn btn-primary"
                         onClick={() => handleAcceptEnroute(job._id)}
                         disabled={submitting === job._id}
@@ -607,6 +610,7 @@ const AvailableJobs = () => {
                         {submitting === job._id ? '…' : 'Accept en-route'}
                       </button>
                       <button
+                        type="button"
                         className="btn btn-secondary"
                         onClick={() => handleDeclineEnroute(job._id)}
                         disabled={submitting === job._id}
@@ -619,6 +623,7 @@ const AvailableJobs = () => {
                 ) : (
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
                     <button
+                      type="button"
                       className="btn btn-primary"
                       onClick={() => handleAccept(job._id)}
                       disabled={submitting === job._id}

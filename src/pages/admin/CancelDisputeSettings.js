@@ -26,6 +26,10 @@ const CancelDisputeSettings = () => {
   const [error, setError] = useState('');
   const [cfg, setCfg] = useState({
     retainVatOnCancel: true,
+    retainVatEnabled: true,
+    cancelFineEnabled: true,
+    cancelFineAcceptedPercent: 15,
+    cancelFineLivePercent: 25,
     cancelFineAccepted: 500,
     cancelFineLive: 750,
     disputeWindowDays: 14,
@@ -49,26 +53,36 @@ const CancelDisputeSettings = () => {
   const [riderAmount, setRiderAmount] = useState('');
   const [riderNarration, setRiderNarration] = useState('');
 
+  const applyCancelDisputeFromSettings = (c = {}) => {
+    setCfg({
+      retainVatOnCancel: c.retainVatOnCancel !== false && c.retainVatEnabled !== false,
+      retainVatEnabled: c.retainVatEnabled !== false && c.retainVatOnCancel !== false,
+      cancelFineEnabled: c.cancelFineEnabled !== false,
+      cancelFineAcceptedPercent:
+        c.cancelFineAcceptedPercent != null ? Number(c.cancelFineAcceptedPercent) : 15,
+      cancelFineLivePercent:
+        c.cancelFineLivePercent != null ? Number(c.cancelFineLivePercent) : 25,
+      cancelFineAccepted: Number(c.cancelFineAccepted) >= 0 ? Number(c.cancelFineAccepted) : 500,
+      cancelFineLive: Number(c.cancelFineLive) >= 0 ? Number(c.cancelFineLive) : 750,
+      disputeWindowDays: Number(c.disputeWindowDays) > 0 ? Number(c.disputeWindowDays) : 14,
+      cancelReasons:
+        Array.isArray(c.cancelReasons) && c.cancelReasons.length
+          ? c.cancelReasons
+          : defaultCancelReasons,
+      disputeReasons:
+        Array.isArray(c.disputeReasons) && c.disputeReasons.length
+          ? c.disputeReasons
+          : defaultDisputeReasons,
+    });
+  };
+
   const load = async () => {
     setLoading(true);
     setError('');
     try {
       const res = await api.get('/api/settings');
       const c = res.data?.settings?.cancelAndDispute || {};
-      setCfg({
-        retainVatOnCancel: c.retainVatOnCancel !== false,
-        cancelFineAccepted: Number(c.cancelFineAccepted) >= 0 ? Number(c.cancelFineAccepted) : 500,
-        cancelFineLive: Number(c.cancelFineLive) >= 0 ? Number(c.cancelFineLive) : 750,
-        disputeWindowDays: Number(c.disputeWindowDays) > 0 ? Number(c.disputeWindowDays) : 14,
-        cancelReasons:
-          Array.isArray(c.cancelReasons) && c.cancelReasons.length
-            ? c.cancelReasons
-            : defaultCancelReasons,
-        disputeReasons:
-          Array.isArray(c.disputeReasons) && c.disputeReasons.length
-            ? c.disputeReasons
-            : defaultDisputeReasons,
-      });
+      applyCancelDisputeFromSettings(c);
       if (c.cancelReasons?.length) {
         setCancelReasonId(c.cancelReasons[0].id);
       }
@@ -84,23 +98,47 @@ const CancelDisputeSettings = () => {
   }, []);
 
   const save = async (e) => {
-    e.preventDefault();
+    if (e && e.preventDefault) e.preventDefault();
     setSaving(true);
     setMessage('');
     setError('');
+    const payload = {
+      retainVatOnCancel: !!cfg.retainVatEnabled,
+      retainVatEnabled: !!cfg.retainVatEnabled,
+      cancelFineEnabled: !!cfg.cancelFineEnabled,
+      cancelFineAcceptedPercent: Math.min(
+        100,
+        Math.max(0, Number(cfg.cancelFineAcceptedPercent) || 0)
+      ),
+      cancelFineLivePercent: Math.min(
+        100,
+        Math.max(0, Number(cfg.cancelFineLivePercent) || 0)
+      ),
+      cancelFineAccepted: Math.max(0, Math.round(Number(cfg.cancelFineAccepted) || 0)),
+      cancelFineLive: Math.max(0, Math.round(Number(cfg.cancelFineLive) || 0)),
+      disputeWindowDays: Math.min(
+        90,
+        Math.max(1, Math.round(Number(cfg.disputeWindowDays) || 14))
+      ),
+      cancelReasons: cfg.cancelReasons,
+      disputeReasons: cfg.disputeReasons,
+    };
     try {
-      await api.put('/api/settings', {
-        cancelAndDispute: {
-          retainVatOnCancel: !!cfg.retainVatOnCancel,
-          cancelFineAccepted: Math.max(0, Math.round(Number(cfg.cancelFineAccepted) || 0)),
-          cancelFineLive: Math.max(0, Math.round(Number(cfg.cancelFineLive) || 0)),
-          disputeWindowDays: Math.min(90, Math.max(1, Math.round(Number(cfg.disputeWindowDays) || 14))),
-          cancelReasons: cfg.cancelReasons,
-          disputeReasons: cfg.disputeReasons,
-        },
-      });
-      setMessage('Cancel & dispute settings saved');
-      await load();
+      const res = await api.put('/api/settings', { cancelAndDispute: payload });
+      if (!res.data?.success) {
+        throw new Error(res.data?.message || 'Save failed');
+      }
+      const saved = res.data?.settings?.cancelAndDispute;
+      if (saved && typeof saved === 'object') {
+        applyCancelDisputeFromSettings(saved);
+      } else {
+        await load();
+      }
+      setMessage(
+        `Saved. VAT retain: ${payload.retainVatEnabled ? 'on' : 'off'} · Fine: ${
+          payload.cancelFineEnabled ? 'on' : 'off'
+        } · Accept ${payload.cancelFineAcceptedPercent}% · Live ${payload.cancelFineLivePercent}% · Window ${payload.disputeWindowDays}d`
+      );
     } catch (err) {
       setError(err.response?.data?.message || err.message || 'Save failed');
     } finally {
@@ -241,32 +279,112 @@ const CancelDisputeSettings = () => {
         <form onSubmit={save}>
           <div className="card" style={{ padding: 16, marginBottom: 16 }}>
             <h2 style={{ fontSize: 16, marginTop: 0 }}>Cancel money policy</h2>
-            <div className="form-group">
-              <label style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <input
-                  type="checkbox"
-                  checked={!!cfg.retainVatOnCancel}
-                  onChange={(e) => setCfg((p) => ({ ...p, retainVatOnCancel: e.target.checked }))}
+            <div
+              className="form-group"
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+            >
+              <span style={{ fontSize: 14, fontWeight: 500 }}>Retain VAT on cancel</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={!!cfg.retainVatEnabled}
+                onClick={() =>
+                  setCfg((p) => {
+                    const next = !p.retainVatEnabled;
+                    return { ...p, retainVatEnabled: next, retainVatOnCancel: next };
+                  })
+                }
+                style={{
+                  width: 48,
+                  height: 28,
+                  borderRadius: 14,
+                  border: 'none',
+                  cursor: 'pointer',
+                  background: cfg.retainVatEnabled ? 'var(--primary)' : '#cbd5e1',
+                  position: 'relative',
+                }}
+              >
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 3,
+                    left: cfg.retainVatEnabled ? 22 : 3,
+                    width: 22,
+                    height: 22,
+                    borderRadius: '50%',
+                    background: '#fff',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
                 />
-                Retain VAT on cancel (customer credit = paid − VAT)
-              </label>
+              </button>
+            </div>
+            <div
+              className="form-group"
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+            >
+              <span style={{ fontSize: 14, fontWeight: 500 }}>Rider cancel fine enabled</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={!!cfg.cancelFineEnabled}
+                onClick={() => setCfg((p) => ({ ...p, cancelFineEnabled: !p.cancelFineEnabled }))}
+                style={{
+                  width: 48,
+                  height: 28,
+                  borderRadius: 14,
+                  border: 'none',
+                  cursor: 'pointer',
+                  background: cfg.cancelFineEnabled ? 'var(--primary)' : '#cbd5e1',
+                  position: 'relative',
+                }}
+              >
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: 3,
+                    left: cfg.cancelFineEnabled ? 22 : 3,
+                    width: 22,
+                    height: 22,
+                    borderRadius: '50%',
+                    background: '#fff',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
             </div>
             <div className="form-group">
-              <label>Rider fine when cancelled after accept (₦)</label>
+              <label>Fine after accept (% of refundable amount)</label>
               <input
                 type="number"
                 min={0}
-                value={cfg.cancelFineAccepted}
-                onChange={(e) => setCfg((p) => ({ ...p, cancelFineAccepted: e.target.value }))}
+                max={100}
+                step={1}
+                value={cfg.cancelFineAcceptedPercent}
+                disabled={!cfg.cancelFineEnabled}
+                onChange={(e) =>
+                  setCfg((p) => ({
+                    ...p,
+                    cancelFineAcceptedPercent:
+                      e.target.value === '' ? '' : Number(e.target.value),
+                  }))
+                }
               />
             </div>
             <div className="form-group">
-              <label>Rider fine when cancelled while live (₦)</label>
+              <label>Fine while live (% of refundable amount)</label>
               <input
                 type="number"
                 min={0}
-                value={cfg.cancelFineLive}
-                onChange={(e) => setCfg((p) => ({ ...p, cancelFineLive: e.target.value }))}
+                max={100}
+                step={1}
+                value={cfg.cancelFineLivePercent}
+                disabled={!cfg.cancelFineEnabled}
+                onChange={(e) =>
+                  setCfg((p) => ({
+                    ...p,
+                    cancelFineLivePercent: e.target.value === '' ? '' : Number(e.target.value),
+                  }))
+                }
               />
             </div>
           </div>
@@ -279,10 +397,37 @@ const CancelDisputeSettings = () => {
                 type="number"
                 min={1}
                 max={90}
+                step={1}
                 value={cfg.disputeWindowDays}
-                onChange={(e) => setCfg((p) => ({ ...p, disputeWindowDays: e.target.value }))}
+                onChange={(e) =>
+                  setCfg((p) => ({
+                    ...p,
+                    disputeWindowDays: e.target.value === '' ? '' : Number(e.target.value),
+                  }))
+                }
               />
             </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 10,
+              alignItems: 'center',
+              marginBottom: 16,
+              padding: '12px 14px',
+              background: 'var(--gray-50)',
+              borderRadius: 10,
+              border: '1px solid var(--gray-200)',
+            }}
+          >
+            <button type="submit" className="btn btn-primary" disabled={saving} style={{ minWidth: 160 }}>
+              {saving ? 'Saving…' : 'Save settings'}
+            </button>
+            <span style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+              Saves toggles, fine %, report window, and reasons below.
+            </span>
           </div>
 
           <div className="card" style={{ padding: 16, marginBottom: 16 }}>
@@ -379,9 +524,24 @@ const CancelDisputeSettings = () => {
             ))}
           </div>
 
-          <button type="submit" className="btn btn-primary" disabled={saving}>
-            {saving ? 'Saving…' : 'Save cancel & dispute settings'}
-          </button>
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 10,
+              alignItems: 'center',
+              marginTop: 8,
+              marginBottom: 8,
+              padding: '12px 14px',
+              background: 'var(--gray-50)',
+              borderRadius: 10,
+              border: '1px solid var(--gray-200)',
+            }}
+          >
+            <button type="submit" className="btn btn-primary" disabled={saving} style={{ minWidth: 200 }}>
+              {saving ? 'Saving…' : 'Save cancel & dispute settings'}
+            </button>
+          </div>
         </form>
 
         <hr style={{ margin: '28px 0' }} />

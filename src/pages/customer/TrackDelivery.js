@@ -675,7 +675,7 @@ const TrackDelivery = () => {
           </div>
         )}
 
-        {job && (job.status === 'disputed' || (job.disputeReports || []).some((r) => ['open', 'under_review'].includes(r.status || 'open'))) && (
+        {job && (job.status === 'disputed' || job.isFrozen) && !['admin', 'manager'].includes(user?.role) && (
           <div
             className="card"
             style={{
@@ -685,23 +685,10 @@ const TrackDelivery = () => {
               background: '#fffbeb',
             }}
           >
-            <strong style={{ color: '#92400e' }}>Dispute / report open</strong>
+            <strong style={{ color: '#92400e' }}>Under review</strong>
             <p style={{ fontSize: 13, margin: '6px 0 0', color: 'var(--gray-700)' }}>
-              Support is reviewing this delivery. Clearance or further changes may wait until the case is resolved.
+              This delivery is being reviewed. You will be notified when there is an update.
             </p>
-            {(job.disputeReports || [])
-              .filter((r) => ['open', 'under_review'].includes(r.status || 'open'))
-              .map((r, i) => (
-                <p key={r._id || i} style={{ fontSize: 12, margin: '6px 0 0' }}>
-                  {r.reporterRole || 'user'}: {r.reasonLabel || r.reasonId}
-                  {r.note ? ` — ${r.note}` : ''}
-                </p>
-              ))}
-            {job.disputeWindowEndsAt ? (
-              <p style={{ fontSize: 12, margin: '8px 0 0', color: 'var(--gray-500)' }}>
-                Report window ends {new Date(job.disputeWindowEndsAt).toLocaleString()}
-              </p>
-            ) : null}
           </div>
         )}
 
@@ -746,7 +733,7 @@ const TrackDelivery = () => {
                 
             {isCustomerUser && job.remainingPaymentRiderDeclined && (
               <p style={{ fontSize: 13, color: '#92400e', marginBottom: 12, fontWeight: 600 }}>
-                The rider stepped away. Pay the remaining balance below. This job reopens for other riders only after admin approves this payment (or cancels the delivery).
+                The rider stepped away. Pay the remaining balance below. This job reopens for other riders only after the system approves this payment (or cancels the delivery).
               </p>
             )}
 {!job.remainingPaymentSubmitted ? (
@@ -780,7 +767,7 @@ const TrackDelivery = () => {
                 <p style={{ fontSize: 14, marginBottom: 12 }}>
                   {job.remainingPaymentSubmitted
                     ? 'Customer submitted the remaining payment. Waiting for admin confirmation. Do not start the delivery yet.'
-                    : 'Customer must pay the remaining balance. Delivery is paused until admin approves.'}
+                    : 'Customer must pay the remaining balance. Delivery is paused until the system approves.'}
                 </p>
                 {canDecline && (
                   <button
@@ -1108,11 +1095,34 @@ const TrackDelivery = () => {
                     ? grouped
                     : Number(job.agreedPrice) || Number(job.suggestedPrice) || 0;
                   const vat = Number(job.vatAmount) || 0;
-                  const paid = Number(job.amountPaid) || 0;
-                  const totalPay =
-                    job.paymentMethod === 'bank_transfer'
-                      ? Math.max(0, price + vat - paid)
-                      : price + vat;
+                  const gross = price + vat;
+                  let paid = Number(job.amountPaid) || 0;
+                  const isBank = job.paymentMethod === 'bank_transfer';
+                  // Legacy/bad data: approval stored service only (paid === price) while VAT was charged.
+                  // After payment approval, treat as fully paid for bank jobs still showing VAT as balance.
+                  const postApproval = [
+                    'pending_offers',
+                    'accepted',
+                    'live',
+                    'picked',
+                    'delivered',
+                    'pending_clearance',
+                    'completed',
+                  ].includes(String(job.status));
+                  if (
+                    isBank &&
+                    postApproval &&
+                    vat > 0 &&
+                    paid > 0 &&
+                    paid < gross &&
+                    Math.round(paid) === Math.round(price)
+                  ) {
+                    paid = gross;
+                  }
+                  // COD: full gross is due on delivery (unless credits already in amountPaid)
+                  const totalPay = isBank
+                    ? Math.max(0, gross - paid)
+                    : Math.max(0, gross - paid);
                   return (
                     <>
                       {isGrouped && original > 0 && original !== price && (

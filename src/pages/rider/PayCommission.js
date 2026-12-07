@@ -111,7 +111,7 @@ const PayCommission = () => {
         <h1 style={{ fontSize: 22, margin: '12px 0 4px' }}>Pay commission</h1>
         <p style={{ fontSize: 13, color: 'var(--gray-500)', marginBottom: 16 }}>
           Clear outstanding COD commission before you can accept new jobs. Pay the full balance by bank
-          transfer, then wait for admin review and settlement.
+          transfer, then wait for system review and settlement.
         </p>
 
         {message && (
@@ -182,7 +182,7 @@ const PayCommission = () => {
                     </button>
                     {hasBlockingRequest && (
                       <div style={{ fontSize: 11, color: 'var(--gray-500)', marginTop: 6, maxWidth: 180 }}>
-                        Payment already submitted. Wait for admin review, or pay again if rejected.
+                        Payment already submitted. Wait for system review, or pay again if rejected.
                       </div>
                     )}
                   </div>
