@@ -57,6 +57,7 @@ import JobHistory from './pages/rider/JobHistory';
 import AdminDashboard from './pages/admin/Dashboard';
 import GroupingAI from './pages/admin/GroupingAI';
 import CancelDisputeSettings from './pages/admin/CancelDisputeSettings';
+import AdminCredits from './pages/admin/AdminCredits';
 
 // Merchant Pages
 import MerchantDashboard from './pages/merchant/Dashboard';
@@ -135,6 +136,7 @@ function App() {
         <Route path="/admin/applications" element={<PrivateRoute roles={['admin', 'manager']}><AdminRiderApply /></PrivateRoute>} />
         <Route path="/admin/grouping" element={<PrivateRoute roles={['admin', 'manager']}><GroupingAI /></PrivateRoute>} />
         <Route path="/admin/cancel-dispute" element={<PrivateRoute roles={['admin', 'manager']}><CancelDisputeSettings /></PrivateRoute>} />
+        <Route path="/admin/credits" element={<PrivateRoute roles={['admin', 'manager']}><AdminCredits /></PrivateRoute>} />
 
         {/* Merchant */}
         <Route path="/merchant" element={<PrivateRoute roles={['merchant']}><MerchantDashboard /></PrivateRoute>} />

@@ -77,6 +77,10 @@ const RiderControls = () => {
     suspended: false,
     blockWithdrawals: false,
     allowMerchantWithdraw: false,
+    allowSoloMapJobs: true,
+    allowSoloJobs: true,
+    allowMultiStopJobs: true,
+    allowGroupedJobs: true,
   });
   const [blocks, setBlocks] = useState(
     CORRIDORS.map((c) => ({ corridor: c.key, blocked: false, blockFromTime: '' }))
@@ -102,6 +106,10 @@ const RiderControls = () => {
           suspended: !!found.fleetFlags?.suspended,
           blockWithdrawals: !!found.fleetFlags?.blockWithdrawals,
           allowMerchantWithdraw: !!found.fleetFlags?.allowMerchantWithdraw,
+          allowSoloMapJobs: found.fleetFlags?.allowSoloMapJobs !== false,
+          allowSoloJobs: found.fleetFlags?.allowSoloJobs !== false,
+          allowMultiStopJobs: found.fleetFlags?.allowMultiStopJobs !== false,
+          allowGroupedJobs: found.fleetFlags?.allowGroupedJobs !== false,
         });
         const existing = Array.isArray(found.corridorJobBlocks) ? found.corridorJobBlocks : [];
         setBlocks(
@@ -131,6 +139,9 @@ const RiderControls = () => {
         await api.put('/api/merchant/riders/corridor-blocks-all', {
           corridorJobBlocks: blocks,
         });
+        await api.put('/api/merchant/riders/fleet-flags-all', {
+          fleetFlags: flags,
+        });
       }
       const res = await api.put(`/api/merchant/riders/${id}/controls`, {
         fleetFlags: flags,
@@ -147,7 +158,7 @@ const RiderControls = () => {
       );
       setMsg(
         applyAll
-          ? 'Controls saved for this rider and corridor blocks applied to all fleet riders.'
+          ? 'Controls saved for this rider; job-type flags and corridor blocks applied to all fleet riders.'
           : 'Controls saved.'
       );
     } catch (e) {
@@ -278,6 +289,47 @@ const RiderControls = () => {
           />
         </div>
 
+        <div
+          style={{
+            background: '#fff',
+            borderRadius: 12,
+            boxShadow: '0 1px 3px rgba(0,0,0,0.06)',
+            padding: '8px 24px 20px',
+            marginBottom: 20,
+          }}
+        >
+          <h2 style={{ fontSize: 15, fontWeight: 700, color: '#0f172a', margin: '12px 0 4px' }}>
+            Job types the rider may accept
+          </h2>
+          <p style={{ fontSize: 13, color: '#64748b', margin: '0 0 12px' }}>
+            Turn off a type to block acceptance immediately. Use “apply to all fleet” below to push the same flags to every rider.
+          </p>
+          <Toggle
+            checked={flags.allowSoloMapJobs !== false}
+            onChange={(v) => setFlags((f) => ({ ...f, allowSoloMapJobs: v }))}
+            label="Solo map jobs"
+            description="Single map-mode deliveries"
+          />
+          <Toggle
+            checked={flags.allowSoloJobs !== false}
+            onChange={(v) => setFlags((f) => ({ ...f, allowSoloJobs: v }))}
+            label="Solo jobs (map + text)"
+            description="All single-stop solo deliveries"
+          />
+          <Toggle
+            checked={flags.allowMultiStopJobs !== false}
+            onChange={(v) => setFlags((f) => ({ ...f, allowMultiStopJobs: v }))}
+            label="Multi-stop deliveries"
+            description="Private multi-pickup / multi-drop"
+          />
+          <Toggle
+            checked={flags.allowGroupedJobs !== false}
+            onChange={(v) => setFlags((f) => ({ ...f, allowGroupedJobs: v }))}
+            label="Grouped deliveries"
+            description="Save Money / batch grouped trips"
+          />
+        </div>
+
         {/* Corridor blocks */}
         <div
           style={{
@@ -390,7 +442,7 @@ const RiderControls = () => {
               onChange={(e) => setApplyAll(e.target.checked)}
               style={{ width: 16, height: 16 }}
             />
-            Apply these corridor blocks to <strong>all</strong> my fleet riders
+            Apply job-type flags + corridor blocks to <strong>all</strong> my fleet riders
           </label>
         </div>
 

@@ -275,7 +275,7 @@ const Profile = () => {
           {(user?.role === 'customer' || user?.role === 'rider') && (
             <button className={`btn ${section === 'addresses' ? 'btn-primary' : 'btn-secondary'}`} style={{ padding: '8px 14px', fontSize: 13 }} onClick={() => setSection('addresses')}>Saved addresses</button>
           )}
-          {user?.role === 'customer' && (
+          {(user?.role === 'customer' || user?.role === 'merchant') && (
             <button className={`btn ${section === 'credits' ? 'btn-primary' : 'btn-secondary'}`} style={{ padding: '8px 14px', fontSize: 13 }} onClick={() => setSection('credits')}>Wallet credits</button>
           )}
           {user?.role === 'rider' && (
@@ -350,7 +350,7 @@ const Profile = () => {
                   </div>
                 )}
               </div>
-              {user?.role === 'customer' && (
+              {(user?.role === 'customer' || user?.role === 'merchant') && (
                 <div className="form-group" style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                   <span style={{ fontSize: 14, fontWeight: 500 }}>Save Money default</span>
                   <button
@@ -437,7 +437,7 @@ const Profile = () => {
           </div>
         )}
 
-        {section === 'credits' && user?.role === 'customer' && (
+        {section === 'credits' && (user?.role === 'customer' || user?.role === 'merchant') && (
           <div>
             <div className="card" style={{ marginBottom: 16 }}>
               <h3 style={{ fontSize: 16, marginBottom: 8 }}>Wallet credits</h3>

@@ -67,8 +67,14 @@ export async function createJobFromPending(api, user, ensureCloudinaryUrl) {
     }
 
     const role = (user && user.role) || 'customer';
-    if (role !== 'customer') {
-      const err = new Error('Only customer accounts can complete a guest booking');
+    // Riders cannot complete guest bookings; customers and merchants can
+    if (role === 'rider') {
+      const err = new Error('Rider accounts cannot complete a guest booking. Use a customer or merchant account.');
+      err.code = 'ROLE_NOT_CUSTOMER';
+      throw err;
+    }
+    if (role !== 'customer' && role !== 'merchant') {
+      const err = new Error('Only customer or merchant accounts can complete a guest booking');
       err.code = 'ROLE_NOT_CUSTOMER';
       throw err;
     }

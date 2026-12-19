@@ -95,7 +95,51 @@ const MyDeliveries = () => {
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {filtered.map((j) => (
+            {(() => {
+              const solo = [];
+              const groupedMap = new Map();
+              filtered.forEach((j) => {
+                if (j.bundleId) {
+                  const k = String(j.bundleId);
+                  if (!groupedMap.has(k)) groupedMap.set(k, []);
+                  groupedMap.get(k).push(j);
+                } else solo.push(j);
+              });
+              const grouped = [...groupedMap.entries()].map(([bid, legs]) => ({
+                bundleId: bid,
+                legs,
+                head: legs[0],
+                total: legs.reduce((s, x) => s + displayAmount(x), 0),
+              }));
+              return (
+                <>
+                  {grouped.map((g) => (
+                    <Link
+                      key={g.bundleId}
+                      to={`/track/${g.head._id}`}
+                      className="card"
+                      style={{ padding: 14, display: 'block', color: 'inherit', borderLeft: '4px solid var(--primary)' }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                        <strong style={{ fontSize: 14 }}>Grouped · {g.legs.length} stops/legs</strong>
+                        <span className="badge badge-info">{String(g.head.status || '').replace(/_/g, ' ')}</span>
+                      </div>
+                      <ul style={{ margin: '6px 0', paddingLeft: 18, fontSize: 12, color: 'var(--gray-600)' }}>
+                        {g.legs.map((leg) => (
+                          <li key={leg._id}>
+                            {leg.jobId} · {(leg.pickup?.description || '').slice(0, 28)} → {(leg.dropoff?.description || '').slice(0, 28)}
+                          </li>
+                        ))}
+                      </ul>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8, fontSize: 13 }}>
+                        <span style={{ fontWeight: 700 }}>₦{g.total.toLocaleString()} total</span>
+                        <span style={{ color: 'var(--gray-500)' }}>
+                          {g.head.createdAt ? new Date(g.head.createdAt).toLocaleDateString() : ''}
+                        </span>
+                      </div>
+                    </Link>
+                  ))}
+                  {solo.map((j) => (
               <Link
                 key={j._id}
                 to={`/track/${j._id}`}
@@ -135,7 +179,10 @@ const MyDeliveries = () => {
                   </span>
                 </div>
               </Link>
-            ))}
+                  ))}
+                </>
+              );
+            })()}
           </div>
         )}
       </div>

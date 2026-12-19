@@ -92,6 +92,8 @@ const KycReview = () => {
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const [expanded, setExpanded] = useState({});
+  const [kycSearch, setKycSearch] = useState('');
+  const [detailId, setDetailId] = useState(null);
 
   const load = async () => {
     setErr('');
@@ -142,18 +144,42 @@ const KycReview = () => {
       <h2 style={{ fontSize: 18, marginBottom: 12 }}>Customer KYC</h2>
       {msg && <p style={{ color: 'var(--success)' }}>{msg}</p>}
       {err && <p style={{ color: 'var(--danger)' }}>{err}</p>}
-      <select value={filter} onChange={(e) => setFilter(e.target.value)} style={{ marginBottom: 12 }}>
-        <option value="under_review">Under review</option>
-        <option value="approved">Approved</option>
-        <option value="rejected">Rejected</option>
-        <option value="">All submitted</option>
-      </select>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12, alignItems: 'center' }}>
+        <select value={filter} onChange={(e) => setFilter(e.target.value)}>
+          <option value="under_review">Under review</option>
+          <option value="approved">Approved</option>
+          <option value="rejected">Rejected</option>
+          <option value="">All submitted</option>
+        </select>
+        <input
+          type="search"
+          value={kycSearch}
+          onChange={(e) => setKycSearch(e.target.value)}
+          placeholder="Search name or email…"
+          style={{ padding: '8px 12px', borderRadius: 8, border: '1px solid var(--gray-200)', minWidth: 200, flex: '1 1 180px' }}
+        />
+      </div>
       {list.length === 0 && <p style={{ color: 'var(--gray-500)' }}>No submissions.</p>}
-      {list.map((c) => {
+      {list
+        .filter((c) => {
+          const q = kycSearch.trim().toLowerCase();
+          if (!q) return true;
+          return (
+            String(c.name || '').toLowerCase().includes(q) ||
+            String(c.email || '').toLowerCase().includes(q) ||
+            String(c.phone || '').toLowerCase().includes(q)
+          );
+        })
+        .map((c) => {
         const d = c.kycData || {};
-        const open = !!expanded[c._id];
+        const open = detailId === c._id || !!expanded[c._id];
+        if (detailId && detailId !== c._id) return null;
         return (
-          <div key={c._id} style={{ borderTop: '1px solid var(--gray-200)', padding: '14px 0' }}>
+          <div
+            key={c._id}
+            style={{ borderTop: detailId ? 'none' : '1px solid var(--gray-200)', padding: '14px 0', cursor: detailId ? 'default' : 'pointer' }}
+            onClick={() => { if (!detailId) setDetailId(c._id); }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
               <div>
                 <strong>{c.name}</strong>
@@ -165,8 +191,17 @@ const KycReview = () => {
                   {c.kycRejectReason ? <span style={{ color: 'var(--danger)' }}> — {c.kycRejectReason}</span> : null}
                 </div>
               </div>
-              <button type="button" className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: 12 }} onClick={() => setExpanded((e) => ({ ...e, [c._id]: !open }))}>
-                {open ? 'Hide details' : 'View all details'}
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ padding: '6px 12px', fontSize: 12 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (detailId === c._id) setDetailId(null);
+                  else setDetailId(c._id);
+                }}
+              >
+                {open ? '← Back' : 'View all details'}
               </button>
             </div>
 

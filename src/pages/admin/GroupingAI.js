@@ -64,9 +64,6 @@ const GroupingAI = () => {
   const [clearApiKey, setClearApiKey] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [creditClearMsg, setCreditClearMsg] = useState('');
-  const [creditClearBusy, setCreditClearBusy] = useState(false);
-  const [clearCustomerId, setClearCustomerId] = useState('');
 
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -91,8 +88,7 @@ const GroupingAI = () => {
             ? Number(g.enrouteDiscountPercent)
             : 25,
         enrouteEnabled: g.enrouteEnabled !== false,
-        enrouteAssignmentMode:
-          g.enrouteAssignmentMode === 'automatic' ? 'automatic' : 'offer',
+        enrouteAssignmentMode: g.enrouteAssignmentMode === 'automatic' ? 'automatic' : 'offer',
         enrouteSameAxisOnly: g.enrouteSameAxisOnly !== false,
         enrouteMaxDetourKm:
           g.enrouteMaxDetourKm != null && g.enrouteMaxDetourKm !== ''
@@ -234,7 +230,7 @@ const GroupingAI = () => {
           ),
           enrouteOfferTimeoutSeconds: Math.min(
             600,
-            Math.max(15, Number(grouping.enrouteOfferTimeoutSeconds) || 60)
+            Math.max(15, Math.round(Number(grouping.enrouteOfferTimeoutSeconds) || 60))
           ),
           requireProofPerStop: !!grouping.requireProofPerStop,
           maxWaitMinutesCustomerCanChoose: Number(grouping.maxWaitMinutesCustomerCanChoose),
@@ -469,77 +465,76 @@ const GroupingAI = () => {
                   }} />
                 </button>
               </div>
-              
-
-            <div className="form-group">
-              <label>En-route assignment</label>
-              <select
-                value={grouping.enrouteAssignmentMode === 'automatic' ? 'automatic' : 'offer'}
-                onChange={(e) => setG('enrouteAssignmentMode', e.target.value)}
-              >
-                <option value="offer">Offer to rider (accept / decline)</option>
-                <option value="automatic">Automatic (assign on match)</option>
-              </select>
-              <small style={{ fontSize: 12, color: 'var(--gray-500)' }}>
-                Offer: rider on a live delivery must accept the add-on. Automatic: system attaches a fitting open job and applies the en-route discount.
-              </small>
-            </div>
-            <div className="form-group" style={{ marginTop: 12 }}>
-              <span style={{ fontSize: 14, fontWeight: 500 }}>Same axis only (en-route)</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={!!grouping.enrouteSameAxisOnly}
-                onClick={() => setG('enrouteSameAxisOnly', !grouping.enrouteSameAxisOnly)}
-                style={{
-                  width: 44, height: 26, borderRadius: 13, border: 'none', cursor: 'pointer',
-                  background: grouping.enrouteSameAxisOnly ? 'var(--primary)' : '#cbd5e1', position: 'relative',
-                  marginLeft: 12, verticalAlign: 'middle',
-                }}
-              >
-                <span style={{
-                  position: 'absolute', top: 3, left: grouping.enrouteSameAxisOnly ? 22 : 3,
-                  width: 20, height: 20, borderRadius: '50%', background: '#fff', transition: 'left 0.15s',
-                }} />
-              </button>
-              <small style={{ display: 'block', fontSize: 12, color: 'var(--gray-500)', marginTop: 4 }}>
-                Only offer add-ons on the same corridor axis as the rider&apos;s current job (Dutse / Kubwa / Bwari / Ushafa).
-              </small>
-            </div>
-            <div className="form-group">
-              <label>En-route max detour (km)</label>
-              <input
-                type="number"
-                min={0}
-                max={50}
-                step={0.5}
-                value={grouping.enrouteMaxDetourKm}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setG('enrouteMaxDetourKm', v === '' ? '' : Number(v));
-                }}
-              />
-              <small style={{ fontSize: 12, color: 'var(--gray-500)' }}>
-                0 = axis-only (no distance check). Otherwise candidate pickup must be within this km of the rider&apos;s next target when coordinates exist.
-              </small>
-            </div>
-            <div className="form-group">
-              <label>En-route offer timeout (seconds)</label>
-              <input
-                type="number"
-                min={15}
-                max={600}
-                value={grouping.enrouteOfferTimeoutSeconds}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setG('enrouteOfferTimeoutSeconds', v === '' ? '' : Number(v));
-                }}
-              />
-              <small style={{ fontSize: 12, color: 'var(--gray-500)' }}>
-                How long a rider has to accept an en-route add-on before it expires and the job stays open normally.
-              </small>
-            </div>
-<div className="form-group" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div className="form-group">
+                <label>Assignment mode (en-route)</label>
+                <select
+                  value={grouping.enrouteAssignmentMode === 'automatic' ? 'automatic' : 'offer'}
+                  onChange={(e) => setG('enrouteAssignmentMode', e.target.value)}
+                  disabled={!grouping.enrouteEnabled}
+                  style={{ width: '100%', opacity: grouping.enrouteEnabled ? 1 : 0.6 }}
+                >
+                  <option value="offer">Offer — host rider accepts en-route add-on</option>
+                  <option value="automatic">Automatic — attach to eligible host on match</option>
+                </select>
+                <p style={{ fontSize: 12, color: 'var(--gray-500)', margin: '6px 0 0' }}>
+                  Same idea as grouped-trip assignment. Offer keeps opt-in accept; automatic attaches when the host is eligible (live/picked).
+                </p>
+              </div>
+              <div className="form-group" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span style={{ fontSize: 14, fontWeight: 500 }}>En-route same-axis only</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={!!grouping.enrouteSameAxisOnly}
+                  disabled={!grouping.enrouteEnabled}
+                  onClick={() => setG('enrouteSameAxisOnly', !grouping.enrouteSameAxisOnly)}
+                  style={{
+                    width: 48, height: 28, borderRadius: 14, border: 'none',
+                    cursor: grouping.enrouteEnabled ? 'pointer' : 'not-allowed',
+                    background: grouping.enrouteSameAxisOnly ? 'var(--primary)' : '#cbd5e1', position: 'relative',
+                    opacity: grouping.enrouteEnabled ? 1 : 0.6,
+                  }}
+                >
+                  <span style={{
+                    position: 'absolute', top: 3, left: grouping.enrouteSameAxisOnly ? 22 : 3,
+                    width: 22, height: 22, borderRadius: '50%', background: '#fff',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }} />
+                </button>
+              </div>
+              <div className="form-group">
+                <label>En-route max detour (km)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  step={0.5}
+                  value={grouping.enrouteMaxDetourKm}
+                  disabled={!grouping.enrouteEnabled}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setG('enrouteMaxDetourKm', v === '' ? '' : Number(v));
+                  }}
+                />
+                <p style={{ fontSize: 12, color: 'var(--gray-500)', margin: '6px 0 0' }}>
+                  0 = axis-only (no km check). Higher values allow more detour from the host remaining leg.
+                </p>
+              </div>
+              <div className="form-group">
+                <label>En-route offer timeout (seconds)</label>
+                <input
+                  type="number"
+                  min={15}
+                  max={600}
+                  value={grouping.enrouteOfferTimeoutSeconds}
+                  disabled={!grouping.enrouteEnabled || grouping.enrouteAssignmentMode === 'automatic'}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setG('enrouteOfferTimeoutSeconds', v === '' ? '' : Number(v));
+                  }}
+                />
+              </div>
+              <div className="form-group" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <span style={{ fontSize: 14, fontWeight: 500 }}>Proof photo each stop</span>
                 <button
                   type="button"
@@ -1062,73 +1057,6 @@ const GroupingAI = () => {
           </button>
         </form>
 
-        <div className="card" style={{ marginTop: 8, marginBottom: 40, padding: 16 }}>
-          <h3 style={{ fontSize: 16, marginTop: 0 }}>Wallet credits (admin)</h3>
-          <p style={{ fontSize: 13, color: 'var(--gray-600)' }}>
-            Clear remaining non-withdrawable credit for one customer (Mongo user id) or for all customers.
-            This is separate from saving Grouping & AI settings.
-          </p>
-          <div className="form-group">
-            <label>Customer user id</label>
-            <input
-              type="text"
-              value={clearCustomerId}
-              onChange={(e) => setClearCustomerId(e.target.value)}
-              placeholder="Paste customer _id"
-            />
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={creditClearBusy || !clearCustomerId.trim()}
-              onClick={async () => {
-                if (!window.confirm('Clear all remaining wallet credit for this customer?')) return;
-                setCreditClearBusy(true);
-                setCreditClearMsg('');
-                try {
-                  const res = await api.post(
-                    `/api/admin/customers/${clearCustomerId.trim()}/credits/clear`,
-                    { reason: 'admin_clear' }
-                  );
-                  setCreditClearMsg(res.data.message || 'Cleared');
-                } catch (err) {
-                  setCreditClearMsg(err.response?.data?.message || err.message || 'Clear failed');
-                } finally {
-                  setCreditClearBusy(false);
-                }
-              }}
-            >
-              Clear this customer
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ borderColor: '#b91c1c', color: '#b91c1c' }}
-              disabled={creditClearBusy}
-              onClick={async () => {
-                if (!window.confirm('Clear remaining wallet credit for ALL customers? This cannot be undone.')) return;
-                setCreditClearBusy(true);
-                setCreditClearMsg('');
-                try {
-                  const res = await api.post('/api/admin/customers/credits/clear-all', {
-                    reason: 'admin_clear_all',
-                  });
-                  setCreditClearMsg(res.data.message || 'Cleared all');
-                } catch (err) {
-                  setCreditClearMsg(err.response?.data?.message || err.message || 'Clear-all failed');
-                } finally {
-                  setCreditClearBusy(false);
-                }
-              }}
-            >
-              Clear all customer credits
-            </button>
-          </div>
-          {creditClearMsg ? (
-            <p style={{ fontSize: 13, marginTop: 10, color: 'var(--gray-700)' }}>{creditClearMsg}</p>
-          ) : null}
-        </div>
       </div>
     </div>
   );

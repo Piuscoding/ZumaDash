@@ -8,6 +8,8 @@ const SecurityDesk = () => {
   const [users, setUsers] = useState([]);
   const [role, setRole] = useState('');
   const [err, setErr] = useState('');
+  const [secSearch, setSecSearch] = useState('');
+  const [secDetailId, setSecDetailId] = useState(null);
   const [msg, setMsg] = useState('');
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState(null);
@@ -58,13 +60,20 @@ const SecurityDesk = () => {
       {msg && <div style={{ background: '#f0fdf4', color: '#166534', padding: 10, borderRadius: 8, marginBottom: 10 }}>{msg}</div>}
       {err && <div style={{ background: '#fee2e2', color: '#991b1b', padding: 10, borderRadius: 8, marginBottom: 10 }}>{err}</div>}
 
-      <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
         <select value={role} onChange={(e) => setRole(e.target.value)}>
           <option value="">All roles</option>
           <option value="customer">Customers</option>
           <option value="rider">Riders</option>
           <option value="merchant">Merchants</option>
         </select>
+        <input
+          type="search"
+          value={secSearch}
+          onChange={(e) => setSecSearch(e.target.value)}
+          placeholder="Search name or email…"
+          style={{ padding: '8px 12px', borderRadius: 8, border: '1px solid var(--gray-200)', minWidth: 200, flex: '1 1 180px' }}
+        />
         <button type="button" className="btn btn-secondary" onClick={load}>
           Refresh
         </button>
@@ -72,16 +81,26 @@ const SecurityDesk = () => {
 
       {loading ? (
         <p>Loading…</p>
-      ) : (
+      ) : !selected ? (
         <div style={{ display: 'grid', gap: 8 }}>
-          {users.map((u) => (
+          {users
+            .filter((u) => {
+              const q = secSearch.trim().toLowerCase();
+              if (!q) return true;
+              return (
+                String(u.name || '').toLowerCase().includes(q) ||
+                String(u.email || '').toLowerCase().includes(q) ||
+                String(u.phone || '').toLowerCase().includes(q)
+              );
+            })
+            .map((u) => (
             <div
               key={u.id}
               className="card"
               style={{
                 padding: 12,
                 cursor: 'pointer',
-                border: selected?.id === u.id ? '2px solid var(--primary)' : '1px solid var(--gray-200)',
+                border: '1px solid var(--gray-200)',
               }}
               onClick={() => setSelected(u)}
             >
@@ -106,14 +125,14 @@ const SecurityDesk = () => {
             </div>
           ))}
         </div>
-      )}
+      ) : null}
 
       {selected && (
-        <div className="card" style={{ marginTop: 16, padding: 16, border: '2px solid var(--primary)' }}>
+        <div className="card" style={{ marginTop: 0, padding: 16, border: '2px solid var(--primary)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 12 }}>
             <h3 style={{ margin: 0, fontSize: 16 }}>{selected.name}</h3>
             <button type="button" className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setSelected(null)}>
-              Close
+              ← Back
             </button>
           </div>
           <div style={{ fontSize: 13, lineHeight: 1.7, marginBottom: 12 }}>

@@ -14,6 +14,20 @@ function hasCorridor(text) {
   return ['dutse', 'kubwa', 'bwari', 'ushafa'].some((c) => t.includes(c));
 }
 
+function computeMultiStopDisplayPrice(base, extraStops, fees) {
+  const stopsLike = [{ type: 'pickup' }, { type: 'dropoff' }, ...(extraStops || [])];
+  const pickups = stopsLike.filter((s) => s.type === 'pickup').length;
+  const dropoffs = stopsLike.filter((s) => s.type === 'dropoff').length;
+  const extraPickups = Math.max(0, pickups - 1);
+  const extraDropoffs = Math.max(0, dropoffs - 1);
+  const feeP = extraPickups * (Number(fees?.perAdditionalPickupFee) || 400);
+  const feeD = extraDropoffs * (Number(fees?.perAdditionalDropoffFee) || 300);
+  let total = Math.round(Number(base) || 0) + feeP + feeD;
+  const floor = Number(fees?.textModeFloor) || 1500;
+  if (total < floor) total = floor;
+  return { total, feeP, feeD, extraPickups, extraDropoffs };
+}
+
 /** Merchant books own goods — multi-step like customer BookDelivery + assign fleet rider */
 const BookSelf = () => {
   const { user } = useAuth();
@@ -41,6 +55,21 @@ const BookSelf = () => {
     bankName: '',
   });
   const [ownGoodsRates, setOwnGoodsRates] = useState({ commissionPct: 7.5, vatPct: 0 });
+  const [userRates, setUserRates] = useState({ commissionPct: 20, vatPct: 0 });
+  const [saveMoney, setSaveMoney] = useState(false);
+  const [saveMoneyMode, setSaveMoneyMode] = useState('off');
+  const [saveMoneyWaitMinutes, setSaveMoneyWaitMinutes] = useState(15);
+  const [maxWaitMinutesCustomerCanChoose, setMaxWaitMinutesCustomerCanChoose] = useState(30);
+  const [extraStops, setExtraStops] = useState([]); // { type, description, coordinates? }
+  const [groupingFees, setGroupingFees] = useState({
+    perAdditionalPickupFee: 400,
+    perAdditionalDropoffFee: 300,
+    textModeFloor: 1500,
+    maxStopsPerPrivateTrip: 5,
+  });
+  const [soloBasePrice, setSoloBasePrice] = useState(1500);
+  const [availableCredit, setAvailableCredit] = useState(0);
+  const [stopError, setStopError] = useState('');
   const [paymentConfirmed, setPaymentConfirmed] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -102,6 +131,31 @@ const BookSelf = () => {
               : 7.5;
         const vPct = s.vatPercent != null ? Number(s.vatPercent) : 0;
         setOwnGoodsRates({ commissionPct: cPct, vatPct: vPct });
+        const uPct =
+          s.commissionPercentage != null
+            ? Number(s.commissionPercentage)
+            : s.defaultCommissionPercent != null
+              ? Number(s.defaultCommissionPercent)
+              : 20;
+        setUserRates({ commissionPct: uPct, vatPct: vPct });
+        setSaveMoneyMode((s.grouping && s.grouping.saveMoneyMode) || 'off');
+        const g = s.grouping || {};
+        const floor = Number(g.textModeFloor) > 0 ? Number(g.textModeFloor) : 1500;
+        setGroupingFees({
+          perAdditionalPickupFee: Number(g.perAdditionalPickupFee) || 400,
+          perAdditionalDropoffFee: Number(g.perAdditionalDropoffFee) || 300,
+          textModeFloor: floor,
+          maxStopsPerPrivateTrip: Number(g.maxStopsPerPrivateTrip) || 5,
+        });
+        setSoloBasePrice(floor);
+        setForm((f) => {
+          const cur = Number(f.suggestedPrice) || 0;
+          // Only bump default if still at legacy 1500 placeholder or below new floor
+          if (!cur || cur === 1500 || cur < floor) {
+            return { ...f, suggestedPrice: floor };
+          }
+          return f;
+        });
       })
       .catch(() => {});
   }, []);
@@ -112,21 +166,51 @@ const BookSelf = () => {
     }
   }, [user?.address]);
 
+  // Wallet credit available for booking (same as customer BookDelivery)
+  useEffect(() => {
+    if (!user?._id) {
+      setAvailableCredit(0);
+      return undefined;
+    }
+    api
+      .get('/api/users/me')
+      .then((res) => {
+        const bal = Number(res.data.user?.walletCreditBalance) || 0;
+        setAvailableCredit(bal > 0 ? bal : 0);
+      })
+      .catch(() => {
+        const bal = Number(user?.walletCreditBalance) || 0;
+        setAvailableCredit(bal > 0 ? bal : 0);
+      });
+  }, [user?._id, user?.walletCreditBalance]);
+
+
   const requestMapQuote = useCallback(
-    async (pPin, dPin, size) => {
+    async (pPin, dPin, size, stops = []) => {
       if (!pPin || !dPin) return;
       try {
+        const waypoints = (stops || [])
+          .filter((s) => s.coordinates && s.coordinates.lat != null && s.coordinates.lng != null)
+          .map((s) => ({
+            lat: Number(s.coordinates.lat),
+            lng: Number(s.coordinates.lng),
+            type: s.type || 'dropoff',
+          }));
         const res = await api.post('/api/map/quote', {
           pickupLat: pPin.lat,
           pickupLng: pPin.lng,
           dropLat: dPin.lat,
           dropLng: dPin.lng,
           packageSize: size || form.packageSize,
+          waypoints,
         });
         if (res.data.locationMode === 'map') {
           setMapQuote(res.data);
-          const price = Math.max(1500, Number(res.data.suggestedPrice) || 1500);
-          setForm((f) => ({ ...f, suggestedPrice: price }));
+          const floorM = Number(groupingFees.textModeFloor) > 0 ? Number(groupingFees.textModeFloor) : 1500;
+          const routeBase = Math.max(floorM, Number(res.data.suggestedPrice) || floorM);
+          setSoloBasePrice(routeBase);
+          const m = computeMultiStopDisplayPrice(routeBase, stops || [], groupingFees);
+          setForm((f) => ({ ...f, suggestedPrice: m.total }));
           if (res.data.pickupDisplayName) {
             setForm((f) => ({ ...f, pickupDescription: res.data.pickupDisplayName }));
           }
@@ -141,14 +225,44 @@ const BookSelf = () => {
         setError(e.response?.data?.message || 'Quote failed');
       }
     },
-    [form.packageSize]
+    [form.packageSize, groupingFees]
   );
 
+  const extraStopsRouteKey = JSON.stringify(
+    (extraStops || []).map((s) => ({
+      type: s.type,
+      lat: s.coordinates?.lat,
+      lng: s.coordinates?.lng,
+      d: s.description,
+    }))
+  );
   useEffect(() => {
-    if (bookingMode === 'map' && pickupPin && dropPin) {
-      requestMapQuote(pickupPin, dropPin, form.packageSize);
-    }
-  }, [pickupPin, dropPin, form.packageSize, bookingMode, requestMapQuote]);
+    if (bookingMode !== 'map') return;
+    if (!pickupPin || !dropPin) return;
+    requestMapQuote(pickupPin, dropPin, form.packageSize, extraStops);
+  }, [bookingMode, pickupPin, dropPin, form.packageSize, extraStopsRouteKey, requestMapQuote]);
+
+  // Display price = solo leg base + admin per-stop fees (mirrors customer BookDelivery)
+  useEffect(() => {
+    const base =
+      Number(soloBasePrice) > 0
+        ? Number(soloBasePrice)
+        : Number(groupingFees.textModeFloor) > 0
+          ? Number(groupingFees.textModeFloor)
+          : 1500;
+    const m = computeMultiStopDisplayPrice(base, extraStops, groupingFees);
+    setForm((f) =>
+      Number(f.suggestedPrice) === m.total ? f : { ...f, suggestedPrice: m.total }
+    );
+  }, [
+    extraStops,
+    soloBasePrice,
+    bookingMode,
+    groupingFees.perAdditionalPickupFee,
+    groupingFees.perAdditionalDropoffFee,
+    groupingFees.textModeFloor,
+  ]);
+
 
   const runSearch = async (q) => {
     const query = String(q || '').trim();
@@ -179,6 +293,20 @@ const BookSelf = () => {
     if (activeField === 'pickup') {
       setPickupPin(pin);
       setForm((f) => ({ ...f, pickupDescription: s.displayName || f.pickupDescription }));
+    } else if (typeof activeField === 'string' && activeField.startsWith('extra-')) {
+      const idx = parseInt(activeField.replace('extra-', ''), 10);
+      if (!Number.isNaN(idx)) {
+        setExtraStops((list) => {
+          const next = [...list];
+          if (!next[idx]) return list;
+          next[idx] = {
+            ...next[idx],
+            coordinates: pin,
+            description: s.displayName || next[idx].description,
+          };
+          return next;
+        });
+      }
     } else {
       setDropPin(pin);
       setForm((f) => ({ ...f, dropoffDescription: s.displayName || f.dropoffDescription }));
@@ -188,25 +316,39 @@ const BookSelf = () => {
   };
 
   const onMapPick = async (field, latlng) => {
-    if (field === 'pickup') {
-      setPickupPin(latlng);
-      setActiveField('dropoff');
-    } else {
-      setDropPin(latlng);
-    }
     setFlyTarget(latlng);
+    let displayName = '';
     try {
       const res = await api.get('/api/map/reverse', {
         params: { lat: latlng.lat, lng: latlng.lng },
       });
-      if (res.data?.displayName) {
-        if (field === 'pickup') {
-          setForm((f) => ({ ...f, pickupDescription: res.data.displayName }));
-        } else {
-          setForm((f) => ({ ...f, dropoffDescription: res.data.displayName }));
-        }
-      }
+      displayName = res.data?.displayName || '';
     } catch (_) {}
+
+    if (field === 'pickup') {
+      setPickupPin(latlng);
+      setActiveField('dropoff');
+      if (displayName) setForm((f) => ({ ...f, pickupDescription: displayName }));
+      return;
+    }
+    if (typeof field === 'string' && field.startsWith('extra-')) {
+      const idx = parseInt(field.replace('extra-', ''), 10);
+      if (!Number.isNaN(idx)) {
+        setExtraStops((list) => {
+          const next = [...list];
+          if (!next[idx]) return list;
+          next[idx] = {
+            ...next[idx],
+            coordinates: { lat: latlng.lat, lng: latlng.lng },
+            description: displayName || next[idx].description,
+          };
+          return next;
+        });
+      }
+      return;
+    }
+    setDropPin(latlng);
+    if (displayName) setForm((f) => ({ ...f, dropoffDescription: displayName }));
   };
 
   const handleMediaFile = async (e, field, kind) => {
@@ -289,39 +431,26 @@ const BookSelf = () => {
       setError('Invalid drop-off address — must include Dutse, Kubwa, Bwari or Ushafa');
       return false;
     }
-    if (bookingMode === 'text' && user?.address) {
-      const profile = String(user.address).trim().toLowerCase();
-      if (String(form.pickupDescription).trim().toLowerCase() !== profile) {
-        setError('Invalid pickup address — must match your profile address');
-        return false;
-      }
-    }
+    // Pickup may differ from profile; commission path decided at submit (fleet-private vs open-market)
     return true;
   };
 
   const goNextFromStep1 = () => {
     setError('');
-    if (!riderId) {
-      setError('Select a fleet rider to assign');
-      return;
-    }
     if (!form.pickupDescription || !form.dropoffDescription) {
       setError('Pickup and drop-off are required');
       return;
     }
     if (!addressesValid()) return;
-    if (!pickupMatchesProfile) {
-      setError('Pickup address must match your profile address');
-      return;
-    }
     setStep(2);
   };
 
   const goNextFromStep2 = () => {
     setError('');
     const price = Number(form.suggestedPrice);
-    if (Number.isNaN(price) || price < 1500) {
-      setPriceError('Price cannot go below ₦1,500');
+    const textFloor = Number(groupingFees.textModeFloor) > 0 ? Number(groupingFees.textModeFloor) : 1500;
+    if (Number.isNaN(price) || price < textFloor) {
+      setPriceError(`Price cannot go below ₦${textFloor.toLocaleString()}`);
       return;
     }
     setPriceError('');
@@ -334,9 +463,19 @@ const BookSelf = () => {
     setLoading(true);
     setError('');
     try {
-      const price = Math.max(1500, Number(form.suggestedPrice) || 1500);
+      const textFloorSubmit = Number(groupingFees.textModeFloor) > 0 ? Number(groupingFees.textModeFloor) : 1500;
+      const price = Math.max(textFloorSubmit, Number(form.suggestedPrice) || textFloorSubmit);
+      const stops = (extraStops || [])
+        .map((s, i) => ({
+          type: s.type === 'pickup' ? 'pickup' : 'dropoff',
+          sequence: i + 2,
+          address: s.description,
+          description: s.description,
+          coordinates: s.coordinates || undefined,
+        }))
+        .filter((s) => s.address && String(s.address).trim());
       const payload = {
-        riderId,
+        riderId: riderId || undefined,
         pickup: {
           description: form.pickupDescription,
           photos: form.pickupPhotos || [],
@@ -350,6 +489,14 @@ const BookSelf = () => {
         packageSize: form.packageSize,
         packageDescription: form.packageDescription,
         suggestedPrice: price,
+        soloBasePrice: Number(soloBasePrice) || price,
+        extraStops: extraStops.length
+          ? extraStops.map((s) => ({
+              type: s.type === 'pickup' ? 'pickup' : 'dropoff',
+              description: s.description,
+              coordinates: s.coordinates || undefined,
+            }))
+          : undefined,
         paymentMethod: form.paymentMethod,
         paymentReference: form.paymentReference || undefined,
         locationMode: bookingMode === 'map' && mapQuote ? 'map' : 'text',
@@ -360,6 +507,19 @@ const BookSelf = () => {
         routingProvider: mapQuote?.routingProvider,
         bookingVoiceNote: form.bookingVoiceNote || undefined,
         bookingVideo: form.bookingVideo || undefined,
+        isMultiStop: stops.length > 0,
+        stops: stops.length ? stops : undefined,
+        saveMoney:
+          !isFleetPrivate &&
+          extraStops.length === 0 &&
+          (saveMoneyMode === 'user_choice' ? !!saveMoney : false),
+        saveMoneyWaitMinutes:
+          !isFleetPrivate &&
+          extraStops.length === 0 &&
+          saveMoneyMode === 'user_choice' &&
+          saveMoney
+            ? Number(saveMoneyWaitMinutes) || 15
+            : undefined,
       };
       const res = await api.post('/api/merchant/book', payload);
       const jobId = res.data.job?._id || res.data.job?.jobId || res.data.jobId;
@@ -372,13 +532,21 @@ const BookSelf = () => {
   };
 
   const tileUrl = mapConfig.mapTileUrl || '';
-  const priceBase = Math.max(1500, Number(form.suggestedPrice) || 1500);
-  const commissionAmt = Math.round((priceBase * (ownGoodsRates.commissionPct || 0)) / 100);
-  const vatAmt = Math.round((priceBase * (ownGoodsRates.vatPct || 0)) / 100);
-  const platformTakeAmount = commissionAmt + vatAmt;
   const profileAddr = String(user?.address || '').trim().toLowerCase();
   const pickupMatchesProfile =
     !profileAddr || String(form.pickupDescription || '').trim().toLowerCase() === profileAddr;
+  const isFleetPrivate = !!(riderId && pickupMatchesProfile);
+  const activeRates = isFleetPrivate ? ownGoodsRates : userRates;
+  const textFloorBase = Number(groupingFees.textModeFloor) > 0 ? Number(groupingFees.textModeFloor) : 1500;
+  const priceBase = Math.max(textFloorBase, Number(form.suggestedPrice) || textFloorBase);
+  const commissionAmt = Math.round((priceBase * (activeRates.commissionPct || 0)) / 100);
+  const vatAmt = Math.round((priceBase * (activeRates.vatPct || 0)) / 100);
+  const platformTakeAmount = commissionAmt + vatAmt;
+  // Fleet-private: merchant pays platform commission (+ VAT on base as configured).
+  // Open-market: merchant pays like a customer — full delivery price + VAT (map/text amount).
+  const checkoutTotal = isFleetPrivate ? platformTakeAmount : priceBase + vatAmt;
+  const creditToApply = Math.min(availableCredit, checkoutTotal);
+  const payTotalAmount = Math.max(0, checkoutTotal - creditToApply);
 
 
   return (
@@ -391,9 +559,29 @@ const BookSelf = () => {
 
         <div className="card" style={{ marginTop: 16, padding: 20 }}>
           <h1 style={{ fontSize: 20, marginBottom: 4 }}>Book delivery</h1>
-          <p style={{ fontSize: 13, color: 'var(--gray-500)', marginBottom: 16 }}>
+          <p style={{ fontSize: 13, color: 'var(--gray-500)', marginBottom: 8 }}>
             Step {step} of 3
           </p>
+          <p style={{ fontSize: 12, color: 'var(--gray-600)', marginBottom: 16 }}>
+            {isFleetPrivate
+              ? 'Fleet private · own rider and matching profile pickup'
+              : 'Open market · same payment summary as a customer booking'}
+          </p>
+          {availableCredit > 0 && step === 3 && (
+            <div
+              style={{
+                background: '#f0fdf4',
+                border: '1px solid #86efac',
+                borderRadius: 8,
+                padding: '10px 12px',
+                marginBottom: 12,
+                fontSize: 13,
+                color: '#166534',
+              }}
+            >
+              Available wallet credit: ₦{availableCredit.toLocaleString()} (applied automatically at checkout)
+            </div>
+          )}
 
           {error && (
             <div
@@ -427,14 +615,13 @@ const BookSelf = () => {
           {step === 1 && (
             <>
               <div className="form-group">
-                <label>Assign fleet rider *</label>
+                <label>Assign fleet rider (optional)</label>
                 <select
-                  required
                   value={riderId}
                   onChange={(e) => setRiderId(e.target.value)}
                   style={{ width: '100%', padding: 10 }}
                 >
-                  <option value="">— Select rider —</option>
+                  <option value="">No rider — open-market booking</option>
                   {riders.map((r) => (
                     <option
                       key={r._id}
@@ -619,23 +806,14 @@ const BookSelf = () => {
                   required
                   rows={2}
                   value={form.pickupDescription}
-                  onChange={(e) => {
-                    if (bookingMode === 'text') return;
-                    setForm({ ...form, pickupDescription: e.target.value });
-                  }}
-                  readOnly={bookingMode === 'text'}
-                  style={{
-                    width: '100%',
-                    opacity: bookingMode === 'text' ? 0.85 : 1,
-                    background: bookingMode === 'text' ? '#f1f5f9' : undefined,
-                  }}
+                  onChange={(e) => setForm({ ...form, pickupDescription: e.target.value })}
+                  style={{ width: '100%' }}
                 />
-                <span style={{ fontSize: 11, color: bookingMode === 'text' || pickupMatchesProfile ? 'var(--gray-500)' : 'var(--danger)' }}>
-                  {bookingMode === 'text'
-                    ? 'Locked to your profile address'
-                    : pickupMatchesProfile
-                      ? 'Must match your profile address'
-                      : 'Pickup must match your profile address'}
+                <span style={{ fontSize: 11, color: 'var(--gray-500)' }}>
+                  {CORRIDOR_HINT}
+                  {pickupMatchesProfile && riderId
+                    ? ' · Matches profile → merchant rate if fleet rider selected'
+                    : ' · Editable · open-market rate unless fleet rider + matching pickup'}
                 </span>
               </div>
 
@@ -703,18 +881,152 @@ const BookSelf = () => {
                 )}
               </div>
 
+              <div className="card" style={{ padding: 14, marginBottom: 16, border: '1px solid var(--gray-200)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: 14 }}>Additional stops</strong>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ fontSize: 12, padding: '6px 10px' }}
+                    disabled={2 + extraStops.length >= (groupingFees.maxStopsPerPrivateTrip || 5)}
+                    onClick={() => {
+                      const max = groupingFees.maxStopsPerPrivateTrip || 5;
+                      if (2 + extraStops.length >= max) {
+                        setStopError(`Maximum ${max} stops`);
+                        return;
+                      }
+                      setStopError('');
+                      setExtraStops((s) => [...s, { type: 'dropoff', description: '' }]);
+                    }}
+                  >
+                    + Add stop
+                  </button>
+                </div>
+                {stopError ? <div style={{ marginTop: 8, color: '#991b1b', fontSize: 13 }}>{stopError}</div> : null}
+                {extraStops.map((stop, idx) => (
+                  <div key={idx} style={{ marginTop: 12, padding: 12, background: 'var(--gray-50)', borderRadius: 8 }}>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8, alignItems: 'center' }}>
+                      <select
+                        value={stop.type}
+                        onChange={(e) => {
+                          const type = e.target.value === 'pickup' ? 'pickup' : 'dropoff';
+                          setExtraStops((list) => {
+                            const next = [...list];
+                            next[idx] = { ...next[idx], type };
+                            return next;
+                          });
+                        }}
+                      >
+                        <option value="dropoff">Drop-off</option>
+                        <option value="pickup">Pickup</option>
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: '4px 10px', fontSize: 12 }}
+                        onClick={() => setExtraStops((list) => list.filter((_, j) => j !== idx))}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={stop.description || ''}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setExtraStops((list) => {
+                          const next = [...list];
+                          next[idx] = { ...next[idx], description: v };
+                          return next;
+                        });
+                      }}
+                      placeholder="Address (Dutse / Kubwa / Bwari / Ushafa)"
+                      style={{ width: '100%' }}
+                    />
+                    {bookingMode === 'map' && mapConfig.mapBookingEnabled && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ marginTop: 6, padding: '6px 12px', fontSize: 12 }}
+                        onClick={() => setActiveField(`extra-${idx}`)}
+                      >
+                        {activeField === `extra-${idx}` ? 'Tap map to pin this stop' : 'Pin on map'}
+                      </button>
+                    )}
+                    {stop.coordinates?.lat != null && (
+                      <div style={{ fontSize: 11, color: 'var(--gray-500)', marginTop: 4 }}>
+                        Mapped · {Number(stop.coordinates.lat).toFixed(5)}, {Number(stop.coordinates.lng).toFixed(5)}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {!isFleetPrivate && saveMoneyMode === 'user_choice' && extraStops.length === 0 && (
+                <div className="card" style={{ padding: 14, marginBottom: 16, border: '1px solid var(--gray-200)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                    <span style={{ fontWeight: 600, fontSize: 14 }}>Save Money</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={saveMoney}
+                      onClick={() => setSaveMoney((v) => !v)}
+                      style={{
+                        width: 48,
+                        height: 28,
+                        borderRadius: 14,
+                        border: 'none',
+                        cursor: 'pointer',
+                        background: saveMoney ? 'var(--primary)' : '#cbd5e1',
+                        position: 'relative',
+                        transition: 'background 0.15s',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <span
+                        style={{
+                          position: 'absolute',
+                          top: 3,
+                          left: saveMoney ? 22 : 3,
+                          width: 22,
+                          height: 22,
+                          borderRadius: '50%',
+                          background: '#fff',
+                          transition: 'left 0.15s',
+                          boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                        }}
+                      />
+                    </button>
+                  </div>
+                  {saveMoney && (
+                    <div className="form-group" style={{ marginTop: 12, marginBottom: 0 }}>
+                      <label>Wait (min)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={maxWaitMinutesCustomerCanChoose || 30}
+                        value={saveMoneyWaitMinutes}
+                        onChange={(e) => {
+                          let v = Number(e.target.value) || 1;
+                          const max = maxWaitMinutesCustomerCanChoose || 30;
+                          if (v > max) v = max;
+                          if (v < 1) v = 1;
+                          setSaveMoneyWaitMinutes(v);
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
               <button
                 type="button"
                 className="btn btn-primary"
                 style={{ width: '100%' }}
                 disabled={
                   uploading ||
-                  !riderId ||
                   !form.pickupDescription ||
                   !form.dropoffDescription ||
                   !hasCorridor(form.pickupDescription) ||
-                  !hasCorridor(form.dropoffDescription) ||
-                  !pickupMatchesProfile
+                  !hasCorridor(form.dropoffDescription)
                 }
                 onClick={goNextFromStep1}
               >
@@ -828,13 +1140,24 @@ const BookSelf = () => {
                   value={form.suggestedPrice}
                   onChange={(e) => {
                     if (bookingMode === 'map' && mapQuote?.locationMode === 'map') return;
+                    if (extraStops.length > 0) return;
                     setPriceError('');
-                    setForm({ ...form, suggestedPrice: e.target.value });
+                    const v = e.target.value;
+                    const n = Number(v);
+                    setForm({ ...form, suggestedPrice: v });
+                    if (!Number.isNaN(n) && n > 0) setSoloBasePrice(n);
                   }}
-                  readOnly={bookingMode === 'map' && mapQuote?.locationMode === 'map'}
-                  disabled={bookingMode === 'map' && mapQuote?.locationMode === 'map'}
+                  readOnly={
+                    (bookingMode === 'map' && mapQuote?.locationMode === 'map') ||
+                    extraStops.length > 0
+                  }
+                  disabled={
+                    (bookingMode === 'map' && mapQuote?.locationMode === 'map') ||
+                    extraStops.length > 0
+                  }
                   style={
-                    bookingMode === 'map' && mapQuote?.locationMode === 'map'
+                    (bookingMode === 'map' && mapQuote?.locationMode === 'map') ||
+                    extraStops.length > 0
                       ? { background: '#f1f5f9', cursor: 'not-allowed' }
                       : undefined
                   }
@@ -844,8 +1167,12 @@ const BookSelf = () => {
                 ) : (
                   <small style={{ color: 'var(--gray-500)', fontSize: 12 }}>
                     {bookingMode === 'map' && mapQuote?.locationMode === 'map'
-                      ? 'Map suggested price (not editable).'
-                      : 'Minimum ₦1,500 in text mode. You can edit this amount.'}
+                      ? extraStops.length > 0
+                        ? 'Map price + stop fees (not editable).'
+                        : 'Map suggested price (not editable).'
+                      : extraStops.length > 0
+                        ? `Includes additional stop fees · floor ₦${Number(groupingFees.textModeFloor || 1500).toLocaleString()} (not editable).`
+                        : `Minimum ₦${Number(groupingFees.textModeFloor || 1500).toLocaleString()} in text mode. You can edit this amount.`}
                   </small>
                 )}
               </div>
@@ -910,24 +1237,77 @@ const BookSelf = () => {
                       {bankDetails.accountNumber || '—'}
                     </div>
                   </div>
-                  <div style={{ marginBottom: vatAmt > 0 ? 8 : 0 }}>
-                    <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>Commission</div>
-                    <div style={{ fontSize: 16, fontWeight: 700 }}>₦{commissionAmt.toLocaleString()}</div>
-                  </div>
-                  {vatAmt > 0 && (
-                    <div style={{ marginBottom: 8 }}>
-                      <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
-                        VAT ({ownGoodsRates.vatPct}%)
+                  {isFleetPrivate ? (
+                    <>
+                      <div style={{ marginBottom: vatAmt > 0 ? 8 : 0 }}>
+                        <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                          Amount
+                        </div>
+                        <div style={{ fontSize: 16, fontWeight: 700 }}>₦{commissionAmt.toLocaleString()}</div>
                       </div>
-                      <div style={{ fontSize: 16, fontWeight: 700 }}>₦{vatAmt.toLocaleString()}</div>
-                    </div>
+                      {vatAmt > 0 && (
+                        <div style={{ marginBottom: 8 }}>
+                          <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                            VAT ({activeRates.vatPct}%)
+                          </div>
+                          <div style={{ fontSize: 16, fontWeight: 700 }}>₦{vatAmt.toLocaleString()}</div>
+                        </div>
+                      )}
+                      {creditToApply > 0 && (
+                        <div style={{ marginBottom: 8 }}>
+                          <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>Wallet credit applied</div>
+                          <div style={{ fontSize: 16, fontWeight: 700, color: '#166534' }}>
+                            − ₦{creditToApply.toLocaleString()}
+                          </div>
+                        </div>
+                      )}
+                      <div>
+                        <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>Total to pay</div>
+                        <div style={{ fontSize: 18, fontWeight: 800 }}>
+                          ₦{payTotalAmount.toLocaleString()}
+                        </div>
+                        {creditToApply > 0 && (
+                          <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 4 }}>
+                            Credit is non-withdrawable and applied automatically
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div style={{ marginBottom: vatAmt > 0 ? 8 : 0 }}>
+                        <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>Amount</div>
+                        <div style={{ fontSize: 16, fontWeight: 700 }}>₦{priceBase.toLocaleString()}</div>
+                      </div>
+                      {vatAmt > 0 && (
+                        <div style={{ marginBottom: 8 }}>
+                          <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                            VAT ({activeRates.vatPct}%)
+                          </div>
+                          <div style={{ fontSize: 16, fontWeight: 700 }}>₦{vatAmt.toLocaleString()}</div>
+                        </div>
+                      )}
+                      {creditToApply > 0 && (
+                        <div style={{ marginBottom: 8 }}>
+                          <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>Wallet credit applied</div>
+                          <div style={{ fontSize: 16, fontWeight: 700, color: '#166534' }}>
+                            − ₦{creditToApply.toLocaleString()}
+                          </div>
+                        </div>
+                      )}
+                      <div>
+                        <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>Total to pay</div>
+                        <div style={{ fontSize: 18, fontWeight: 800 }}>
+                          ₦{payTotalAmount.toLocaleString()}
+                        </div>
+                        {creditToApply > 0 && (
+                          <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 4 }}>
+                            Credit is non-withdrawable and applied automatically
+                          </div>
+                        )}
+                      </div>
+                    </>
                   )}
-                  <div>
-                    <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>Total to pay</div>
-                    <div style={{ fontSize: 18, fontWeight: 800 }}>
-                      ₦{platformTakeAmount.toLocaleString()}
-                    </div>
-                  </div>
                 </div>
               ) : (
                 <div
@@ -943,34 +1323,72 @@ const BookSelf = () => {
                     Cash on delivery — cost summary
                   </h3>
                   <p style={{ fontSize: 13, color: 'var(--gray-700)', marginBottom: 16 }}>
-                    Confirm the platform fee below. Own-goods: you pay commission
-                    {vatAmt > 0 ? ' + VAT' : ''} (fleet rider earns ₦0 on this job).
+                    Confirm the fee below.{' '}
+                    {isFleetPrivate
+                      ? 'Fleet private booking — fee due for this delivery.'
+                      : 'Confirm the amount below.'}
                   </p>
                   <div style={{ background: 'white', borderRadius: 10, padding: 16 }}>
-                    <div style={{ marginBottom: 10 }}>
-                      <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>Commission</div>
-                      <div style={{ fontSize: 18, fontWeight: 700 }}>
-                        ₦{commissionAmt.toLocaleString()}
-                      </div>
-                    </div>
-                    {vatAmt > 0 && (
-                      <div style={{ marginBottom: 10 }}>
-                        <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
-                          VAT ({ownGoodsRates.vatPct}%)
+                    {isFleetPrivate ? (
+                      <>
+                        <div style={{ marginBottom: 10 }}>
+                          <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                            Amount
+                          </div>
+                          <div style={{ fontSize: 18, fontWeight: 700 }}>
+                            ₦{commissionAmt.toLocaleString()}
+                          </div>
                         </div>
-                        <div style={{ fontSize: 16, fontWeight: 700 }}>₦{vatAmt.toLocaleString()}</div>
-                      </div>
+                        {vatAmt > 0 && (
+                          <div style={{ marginBottom: 10 }}>
+                            <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                              VAT ({activeRates.vatPct}%)
+                            </div>
+                            <div style={{ fontSize: 16, fontWeight: 700 }}>₦{vatAmt.toLocaleString()}</div>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <div style={{ marginBottom: 10 }}>
+                          <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>Amount</div>
+                          <div style={{ fontSize: 18, fontWeight: 700 }}>
+                            ₦{priceBase.toLocaleString()}
+                          </div>
+                        </div>
+                        {vatAmt > 0 && (
+                          <div style={{ marginBottom: 10 }}>
+                            <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                              VAT ({activeRates.vatPct}%)
+                            </div>
+                            <div style={{ fontSize: 16, fontWeight: 700 }}>₦{vatAmt.toLocaleString()}</div>
+                          </div>
+                        )}
+                      </>
                     )}
                     <div
                       style={{
-                        borderTop: vatAmt > 0 ? '1px solid #e2e8f0' : 'none',
-                        paddingTop: vatAmt > 0 ? 10 : 0,
+                        borderTop: '1px solid #e2e8f0',
+                        paddingTop: 10,
                       }}
                     >
+                      {creditToApply > 0 && (
+                        <div style={{ marginBottom: 10 }}>
+                          <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>Wallet credit applied</div>
+                          <div style={{ fontSize: 16, fontWeight: 700, color: '#166534' }}>
+                            − ₦{creditToApply.toLocaleString()}
+                          </div>
+                        </div>
+                      )}
                       <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>Total to pay</div>
                       <div style={{ fontSize: 22, fontWeight: 800, color: '#c2410c' }}>
-                        ₦{platformTakeAmount.toLocaleString()}
+                        ₦{payTotalAmount.toLocaleString()}
                       </div>
+                      {creditToApply > 0 && (
+                        <div style={{ fontSize: 12, color: 'var(--gray-500)', marginTop: 4 }}>
+                          Credit is non-withdrawable and applied automatically
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1005,8 +1423,8 @@ const BookSelf = () => {
                 />
                 <span>
                   {form.paymentMethod === 'bank_transfer'
-                    ? `I confirm I transferred ₦${platformTakeAmount.toLocaleString()} to this account.`
-                    : `I confirm the total is ₦${platformTakeAmount.toLocaleString()} (cash on delivery).`}
+                    ? `I confirm I transferred ₦${payTotalAmount.toLocaleString()} to this account.`
+                    : `I confirm the total is ₦${payTotalAmount.toLocaleString()} (cash on delivery).`}
                 </span>
               </label>
 

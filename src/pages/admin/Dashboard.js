@@ -81,6 +81,7 @@ const AdminDashboard = () => {
   const [pendingClearances, setPendingClearances] = useState([]);
   const [clearanceCards, setClearanceCards] = useState([]);
   const [jobsListMode, setJobsListMode] = useState('all'); // all | solo | grouped
+  const [jobsSearch, setJobsSearch] = useState('');
   const [pendingWithdraws, setPendingWithdraws] = useState([]);
   const [bankKycList, setBankKycList] = useState([]);
   const [commissionSettlements, setCommissionSettlements] = useState([]);
@@ -91,6 +92,10 @@ const AdminDashboard = () => {
   const [riderDetail, setRiderDetail] = useState(null);
   const [merchants, setMerchants] = useState([]);
   const [merchantDetail, setMerchantDetail] = useState(null);
+  const [customerDetail, setCustomerDetail] = useState(null);
+  const [riderSearch, setRiderSearch] = useState('');
+  const [merchantSearch, setMerchantSearch] = useState('');
+  const [customerSearch, setCustomerSearch] = useState('');
   const [trustEdit, setTrustEdit] = useState('');
 
   const fetchData = async () => {
@@ -342,16 +347,28 @@ const AdminDashboard = () => {
   const can = (key) => {
     if (isAdmin) return true;
     if (!isManager) return false;
-    if (key === 'settings' || key === 'documentDelete' || key === 'documentDownload') return false;
+    if (staffPerms && staffPerms[key] === true) return true;
     if (staffPerms && staffPerms[key] === false) return false;
+    // Elevated defaults off unless explicitly granted
+    if (
+      key === 'settings' ||
+      key === 'documentDelete' ||
+      key === 'documentDownload' ||
+      key === 'dataTools' ||
+      key === 'managersTab' ||
+      key === 'managers'
+    ) {
+      return false;
+    }
     return true;
   };
-  const canDownloadDocs = isAdmin; // Step 12 – managers cannot download identity docs
-  const canDeleteDocs = isAdmin;
+  const canDownloadDocs = isAdmin || can('documentDownload');
+  const canDeleteDocs = isAdmin || can('documentDelete');
 
   const visibleTabs = TABS.filter((t) => {
-    if (t === 'settings' || t === 'managers') return isAdmin;
+    if (t === 'managers') return isAdmin || can('managersTab');
     if (t === 'settings') return can('settings');
+    if (t === 'withdrawals') return can('withdrawals') || can('finance');
     return can(t);
   });
 
@@ -416,6 +433,9 @@ const AdminDashboard = () => {
       await api.put(`/api/admin/riders/${id}/freeze`, { freeze });
       setMessage(freeze ? 'Rider frozen' : 'Rider unfrozen');
       fetchData();
+      if (riderDetail && String(riderDetail._id) === String(id)) {
+        setRiderDetail((d) => (d ? { ...d, isFrozen: freeze } : d));
+      }
     } catch (err) { setMessage(err.response?.data?.message || 'Failed'); }
   };
   const freezeCustomer = async (id, freeze) => {
@@ -423,6 +443,7 @@ const AdminDashboard = () => {
       await api.put(`/api/admin/customers/${id}/freeze`, { freeze });
       setMessage(freeze ? 'Customer frozen' : 'Customer unfrozen');
       fetchData();
+      setCustomerDetail((d) => (d && String(d._id) === String(id) ? { ...d, isFrozen: freeze } : d));
     } catch (err) { setMessage(err.response?.data?.message || 'Failed'); }
   };
   const freezeJob = async (id, freeze) => {
@@ -435,50 +456,20 @@ const AdminDashboard = () => {
   const disputeAction = async (id, action) => {
     const note = window.prompt('Note (optional):') || '';
     let amount;
-    let customerAmount;
-    let riderAmount;
-    if (action === 'resolve_partial' || action === 'credit_customer' || action === 'pay_rider') {
-      const label =
-        action === 'credit_customer'
-          ? 'Wallet credit for customer (₦):'
-          : action === 'pay_rider'
-            ? 'Amount to add to rider available balance (₦):'
-            : 'Partial amount to pay rider (₦):';
-      const raw = window.prompt(label);
+    if (action === 'resolve_partial') {
+      const raw = window.prompt('Partial amount to pay rider (₦):');
       amount = Number(raw);
       if (!amount || amount <= 0) {
-        setMessage('A positive amount is required');
-        return;
-      }
-    }
-    if (action === 'split') {
-      customerAmount = Number(window.prompt('Customer wallet credit (₦, 0 ok):') || 0);
-      riderAmount = Number(window.prompt('Rider available credit (₦, 0 ok):') || 0);
-      if (customerAmount < 0 || riderAmount < 0 || (customerAmount <= 0 && riderAmount <= 0)) {
-        setMessage('Enter at least one positive amount for split');
+        setMessage('Partial resolve needs a positive amount');
         return;
       }
     }
     if (action === 'resolve_requeue') {
       if (!window.confirm('Requeue this job for new offers? Current rider will be unassigned.')) return;
     }
-    if (action === 'reject') {
-      if (!window.confirm('Reject/close reports with no payout?')) return;
-    }
     try {
-      const res = await api.put(`/api/admin/jobs/${id}/dispute`, {
-        action,
-        note,
-        amount,
-        customerAmount,
-        riderAmount,
-      });
-      const extra = [];
-      if (res.data.customerCredit) extra.push(`customer ₦${Number(res.data.customerCredit).toLocaleString()}`);
-      if (res.data.riderPay) extra.push(`rider ₦${Number(res.data.riderPay).toLocaleString()}`);
-      setMessage(
-        (res.data.message || 'Dispute updated') + (extra.length ? ` (${extra.join(', ')})` : '')
-      );
+      const res = await api.put(`/api/admin/jobs/${id}/dispute`, { action, note, amount });
+      setMessage(res.data.message || 'Dispute updated');
       fetchData();
     } catch (err) { setMessage(err.response?.data?.message || 'Failed'); }
   };
@@ -870,26 +861,59 @@ const AdminDashboard = () => {
                     </div>
                   </div>
                 ))}
-                <h2 style={{ fontSize: 16, margin: '20px 0 12px' }}>All riders</h2>
-                {riders.map((r) => (
-                  <div key={r._id} className="card" style={{ padding: 12, marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                {!riderDetail && (
+                  <>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, margin: '20px 0 12px', alignItems: 'center' }}>
+                  <h2 style={{ fontSize: 16, margin: 0, flex: '1 1 auto' }}>All riders</h2>
+                  <input
+                    type="search"
+                    value={riderSearch}
+                    onChange={(e) => setRiderSearch(e.target.value)}
+                    placeholder="Search name or email…"
+                    style={{ padding: '8px 12px', borderRadius: 8, border: '1px solid var(--gray-200)', minWidth: 200, flex: '1 1 180px' }}
+                  />
+                </div>
+                {riders
+                  .filter((r) => {
+                    const q = riderSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      String(r.name || '').toLowerCase().includes(q) ||
+                      String(r.email || '').toLowerCase().includes(q) ||
+                      String(r.phone || '').toLowerCase().includes(q)
+                    );
+                  })
+                  .map((r) => (
+                  <div
+                    key={r._id}
+                    className="card"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => openRiderDetail(r._id)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') openRiderDetail(r._id); }}
+                    style={{ padding: 12, marginBottom: 8, cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}
+                  >
                     <div>
                       <strong style={{ fontSize: 14 }}>{r.name}</strong> <span className="badge badge-info">{r.verificationStatus}</span>
                       {r.isFrozen && <span className="badge badge-danger" style={{ marginLeft: 4 }}>Frozen</span>}
-                      <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>Owed ₦{(r.commissionOwed || 0).toLocaleString()}</div>
+                      <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>{r.email} · Owed ₦{(r.commissionOwed || 0).toLocaleString()}</div>
                     </div>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => openRiderDetail(r._id)}>Docs</button>
-                      <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => freezeRider(r._id, !r.isFrozen)}>{r.isFrozen ? 'Unfreeze' : 'Freeze'}</button>
-                    </div>
+                    <span style={{ fontSize: 12, color: 'var(--gray-500)' }}>Open details →</span>
                   </div>
                 ))}
+                  </>
+                )}
 
                 {riderDetail && (
-                  <div className="card" style={{ marginTop: 20, border: '2px solid var(--primary)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                      <h3 style={{ fontSize: 16, margin: 0 }}>Rider review · {riderDetail.name}</h3>
-                      <button type="button" className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setRiderDetail(null)}>Close</button>
+                  <div className="card" style={{ marginTop: 12, border: '2px solid var(--primary)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+                      <h3 style={{ fontSize: 16, margin: 0 }}>Rider details · {riderDetail.name}</h3>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        <button type="button" className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => freezeRider(riderDetail._id, !riderDetail.isFrozen)}>
+                          {riderDetail.isFrozen ? 'Unfreeze' : 'Freeze'}
+                        </button>
+                        <button type="button" className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setRiderDetail(null)}>← Back</button>
+                      </div>
                     </div>
                     <div style={{ fontSize: 13, lineHeight: 1.7, marginBottom: 12 }}>
                       <div><strong>Contact:</strong> {riderDetail.email} · {riderDetail.phone}</div>
@@ -1007,8 +1031,37 @@ const AdminDashboard = () => {
                     Send daily digests
                   </button>
                 </div>
-                {merchants.map((m) => (
-                  <div key={m._id} className="card" style={{ marginBottom: 10, padding: 12 }}>
+                {!merchantDetail && (
+                <>
+                <div style={{ marginBottom: 12 }}>
+                  <input
+                    type="search"
+                    value={merchantSearch}
+                    onChange={(e) => setMerchantSearch(e.target.value)}
+                    placeholder="Search merchant name or email…"
+                    style={{ padding: '8px 12px', borderRadius: 8, border: '1px solid var(--gray-200)', width: '100%', maxWidth: 360 }}
+                  />
+                </div>
+                {merchants
+                  .filter((m) => {
+                    const q = merchantSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      String(m.name || '').toLowerCase().includes(q) ||
+                      String(m.email || '').toLowerCase().includes(q) ||
+                      String(m.phone || '').toLowerCase().includes(q)
+                    );
+                  })
+                  .map((m) => (
+                  <div
+                    key={m._id}
+                    className="card"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => openMerchantDetail(m._id)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') openMerchantDetail(m._id); }}
+                    style={{ marginBottom: 10, padding: 12, cursor: 'pointer' }}
+                  >
                     <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                       <div>
                         <strong>{m.name}</strong> <span className="badge badge-info">{m.verificationStatus}</span>
@@ -1024,8 +1077,8 @@ const AdminDashboard = () => {
                           <div style={{ fontSize: 12 }}>Bank: {m.merchantBank.status}</div>
                         )}
                       </div>
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => openMerchantDetail(m._id)}>View</button>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }} onClick={(e) => e.stopPropagation()}>
+                        <span style={{ fontSize: 12, color: 'var(--gray-500)', alignSelf: 'center' }}>Open details →</span>
                         {m.verificationStatus === 'under_review' && (
                           <>
                             <button className="btn btn-primary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => verifyMerchant(m._id, 'approve')}>Approve</button>
@@ -1051,11 +1104,14 @@ const AdminDashboard = () => {
                   </div>
                 ))}
                 {merchants.length === 0 && <p style={{ color: 'var(--gray-500)' }}>No merchants yet</p>}
+                </>
+                )}
+
                 {merchantDetail && (
                   <div className="card" style={{ marginTop: 16, border: '2px solid var(--primary)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <h3 style={{ fontSize: 16 }}>{merchantDetail.merchant?.name}</h3>
-                      <button type="button" className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setMerchantDetail(null)}>Close</button>
+                      <button type="button" className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setMerchantDetail(null)}>← Back</button>
                     </div>
                     <p style={{ fontSize: 13 }}>NIN: {merchantDetail.merchant?.nin} · Guarantor: {merchantDetail.merchant?.guarantor?.name}</p>
                     <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', margin: '8px 0' }}>
@@ -1159,187 +1215,104 @@ const AdminDashboard = () => {
 
 {tab === 'kyc' && <KycReview />}
             {tab === 'security' && <SecurityDesk />}
-            {tab === 'managers' && isAdmin && <ManagersDesk />}
+            {tab === 'managers' && (isAdmin || can('managersTab')) && <ManagersDesk />}
 
             {tab === 'customers' && (
               <div>
-                {customers.map((c) => (
-                  <div key={c._id} className="card" style={{ padding: 12, marginBottom: 8, display: 'flex', justifyContent: 'space-between' }}>
-                    <div><strong>{c.name}</strong>{c.isFrozen && <span className="badge badge-danger" style={{ marginLeft: 8 }}>Frozen</span>}
-                      <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>{c.email} · {c.phone}</div></div>
-                    <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => freezeCustomer(c._id, !c.isFrozen)}>{c.isFrozen ? 'Unfreeze' : 'Freeze'}</button>
+                {customerDetail ? (
+                  <div className="card" style={{ border: '2px solid var(--primary)', padding: 16 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+                      <h3 style={{ fontSize: 16, margin: 0 }}>Customer · {customerDetail.name}</h3>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <button type="button" className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => freezeCustomer(customerDetail._id, !customerDetail.isFrozen)}>
+                          {customerDetail.isFrozen ? 'Unfreeze' : 'Freeze'}
+                        </button>
+                        <button type="button" className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setCustomerDetail(null)}>← Back</button>
+                      </div>
+                    </div>
+                    <div style={{ fontSize: 13, lineHeight: 1.7 }}>
+                      <div><strong>Email:</strong> {customerDetail.email || '—'}</div>
+                      <div><strong>Phone:</strong> {customerDetail.phone || '—'}</div>
+                      <div><strong>KYC:</strong> {customerDetail.kycStatus || '—'}</div>
+                      <div><strong>Frozen:</strong> {customerDetail.isFrozen ? 'Yes' : 'No'}</div>
+                      <div><strong>Wallet credit:</strong> ₦{Number(customerDetail.walletCreditBalance || 0).toLocaleString()}</div>
+                      <div><strong>Joined:</strong> {customerDetail.createdAt ? new Date(customerDetail.createdAt).toLocaleString() : '—'}</div>
+                    </div>
                   </div>
-                ))}
+                ) : (
+                  <>
+                    <div style={{ marginBottom: 12 }}>
+                      <input
+                        type="search"
+                        value={customerSearch}
+                        onChange={(e) => setCustomerSearch(e.target.value)}
+                        placeholder="Search customer name or email…"
+                        style={{ padding: '8px 12px', borderRadius: 8, border: '1px solid var(--gray-200)', width: '100%', maxWidth: 360 }}
+                      />
+                    </div>
+                    {customers
+                      .filter((c) => {
+                        const q = customerSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          String(c.name || '').toLowerCase().includes(q) ||
+                          String(c.email || '').toLowerCase().includes(q) ||
+                          String(c.phone || '').toLowerCase().includes(q)
+                        );
+                      })
+                      .map((c) => (
+                        <div
+                          key={c._id}
+                          className="card"
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setCustomerDetail(c)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') setCustomerDetail(c); }}
+                          style={{ padding: 12, marginBottom: 8, cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}
+                        >
+                          <div>
+                            <strong>{c.name}</strong>
+                            {c.isFrozen && <span className="badge badge-danger" style={{ marginLeft: 8 }}>Frozen</span>}
+                            <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>{c.email} · {c.phone}</div>
+                          </div>
+                          <span style={{ fontSize: 12, color: 'var(--gray-500)' }}>Open details →</span>
+                        </div>
+                      ))}
+                  </>
+                )}
               </div>
             )}
 
             {tab === 'jobs' && (
               <div>
-                {isAdmin && (
-                <div className="card" style={{ padding: 12, marginBottom: 12 }}>
-                  <strong style={{ fontSize: 13 }}>Data tools (admin only)</strong>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
-                    <button type="button" className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={() => purgeDataCategory('kyc_docs')}>Clear all KYC media</button>
-                    <button type="button" className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={() => purgeDataCategory('bike_docs')}>Clear all bike documents</button>
-                    <button type="button" className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={() => purgeDataCategory('job_media')}>Clear all job media</button>
-                    <button type="button" className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={() => purgeDataCategory('withdrawals')}>Clear all withdraw records</button>
-                    <button type="button" className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={() => purgeDataCategory('notifications')}>Clear all notifications</button>
-                  </div>
-                  <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--gray-200)' }}>
-                    <strong style={{ fontSize: 13 }}>Delete jobs (admin only)</strong>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8, alignItems: 'center' }}>
-                      <button type="button" className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 10px', borderColor: '#b91c1c', color: '#b91c1c' }} onClick={deleteAllJobs}>
-                        Delete ALL jobs
-                      </button>
-                      <input
-                        value={deleteJobCode}
-                        onChange={(e) => setDeleteJobCode(e.target.value)}
-                        placeholder="Job ID e.g. ZD-1234-ABCD"
-                        style={{ padding: '6px 10px', fontSize: 13, minWidth: 180, flex: '1 1 160px' }}
-                      />
-                      <button type="button" className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={deleteJobByCode}>
-                        Delete this job
-                      </button>
-                    </div>
-                  </div>
-                  <p style={{ fontSize: 11, color: 'var(--gray-500)', marginTop: 8, marginBottom: 0 }}>Managers cannot use these tools. Cancel job works for corridor / any active job.</p>
-                </div>
-                )}
-
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-                  {[
-                    { id: 'all', label: 'All jobs' },
-                    { id: 'solo', label: 'Solo jobs' },
-                    { id: 'grouped', label: 'Grouped trips' },
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      className={jobsListMode === opt.id ? 'btn btn-primary' : 'btn btn-secondary'}
-                      style={{ padding: '6px 12px', fontSize: 12 }}
-                      onClick={() => setJobsListMode(opt.id)}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-
-                {(() => {
-                  const soloJobs = jobs.filter((j) => !j.bundleId);
-                  const groupedMap = new Map();
-                  jobs.filter((j) => j.bundleId).forEach((j) => {
-                    const k = String(j.bundleId);
-                    if (!groupedMap.has(k)) groupedMap.set(k, []);
-                    groupedMap.get(k).push(j);
-                  });
-                  const groupedList = [...groupedMap.entries()].map(([bid, legs]) => ({
-                    bundleId: bid,
-                    legs,
-                    head: legs[0],
-                    tripTotal: legs.reduce(
-                      (sum, x) =>
-                        sum + (Number(x.finalGroupedPrice) || Number(x.agreedPrice) || Number(x.suggestedPrice) || 0),
-                      0
-                    ),
-                  }));
-                  const showSolo = jobsListMode === 'all' || jobsListMode === 'solo';
-                  const showGrouped = jobsListMode === 'all' || jobsListMode === 'grouped';
-                  return (
-                    <>
-                      {showGrouped && groupedList.length > 0 && (
-                        <div style={{ marginBottom: 16 }}>
-                          <h3 style={{ fontSize: 15, margin: '0 0 10px' }}>
-                            Grouped deliveries ({groupedList.length})
-                          </h3>
-                          {groupedList.slice(0, 40).map((g) => (
-                            <div key={g.bundleId} className="card" style={{ padding: 12, marginBottom: 8, borderLeft: '4px solid var(--primary)' }}>
-                              <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                                <div>
-                                  <strong>Grouped · {g.legs.length} jobs</strong>
-                                  <span className="badge badge-info" style={{ marginLeft: 8 }}>{g.head?.status}</span>
-                                  <div style={{ fontSize: 13, marginTop: 6 }}>
-                                    Rider: {g.head?.rider?.name || g.head?.rider || '—'} · Trip total ₦
-                                    {g.tripTotal.toLocaleString()}
-                                  </div>
-                                  <ul style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: 12 }}>
-                                    {g.legs.map((leg) => (
-                                      <li key={leg._id} style={{ marginBottom: 4 }}>
-                                        <strong>{leg.jobId}</strong> · {leg.customer?.name || 'Customer'} ·{' '}
-                                        {(leg.pickup?.description || '').slice(0, 40)} → {(leg.dropoff?.description || '').slice(0, 40)} · ₦
-                                        {(Number(leg.finalGroupedPrice) || Number(leg.agreedPrice) || Number(leg.suggestedPrice) || 0).toLocaleString()}
-                                      </li>
-                                    ))}
-                                  </ul>
-                                </div>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                                  <button type="button" className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => openJobTimeline(g.head._id)}>Timeline</button>
-                                  {!['completed','cancelled'].includes(g.head?.status) && (
-                                    <button type="button" className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => cancelJobAdmin(g.head._id)}>Cancel leg</button>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      {showSolo && (
-                        <div>
-                          {jobsListMode !== 'solo' && <h3 style={{ fontSize: 15, margin: '0 0 10px' }}>Solo jobs</h3>}
-                          {soloJobs.slice(0, 40).map((j) => (
-                  <div key={j._id} className="card" style={{ padding: 12, marginBottom: 8 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}><strong>{j.jobId}</strong><span className="badge badge-info">{j.status}</span></div>
-                    <div style={{ fontSize: 13, color: 'var(--gray-500)' }}>{j.customer?.name} → {j.rider?.name || '—'}</div>
-                    <div style={{ fontSize: 12 }}>₦{(j.amountDue != null ? j.amountDue : (j.agreedPrice || j.suggestedPrice || 0)).toLocaleString()}{j.merchantSelfBooking ? ' (platform fee)' : ''} · {j.paymentMethod || '—'}</div>
-                    <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                      <button className="btn btn-primary" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => openJobTimeline(j._id)}>View details</button>
-                      <button className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => freezeJob(j._id, !j.isFrozen)}>{j.isFrozen ? 'Unfreeze' : 'Freeze'}</button>
-                      <button className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: 12, color: 'var(--danger)' }} onClick={() => disputeAction(j._id, 'open')}>Dispute</button>
-                    </div>
-                  </div>
-                          ))}
-                          {soloJobs.length === 0 && jobsListMode !== 'grouped' && (
-                            <p style={{ color: 'var(--gray-500)', fontSize: 13 }}>No solo jobs</p>
-                          )}
-                        </div>
-                      )}
-                      {jobsListMode === 'grouped' && groupedList.length === 0 && (
-                        <p style={{ color: 'var(--gray-500)', fontSize: 13 }}>No grouped deliveries</p>
-                      )}
-                    </>
-                  );
-                })()}
-                {timelineJob && tab === 'jobs' && (
-                  <div className="card" style={{ marginTop: 16, border: '2px solid var(--primary)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
+                {timelineJob ? (
+                  <div className="card" style={{ padding: 16, border: '2px solid var(--primary)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
                       <h3 style={{ fontSize: 16, margin: 0 }}>Job {timelineJob.jobId}</h3>
-                      <button type="button" className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setTimelineJob(null)}>Close</button>
+                      <button type="button" className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => setTimelineJob(null)}>
+                        ← Back
+                      </button>
                     </div>
                     <div style={{ fontSize: 13, marginBottom: 8 }}>
                       Status: <strong>{String(timelineJob.status).replace(/_/g, ' ')}</strong>
                       {' · '}₦{(timelineJob.agreedPrice || timelineJob.suggestedPrice || 0).toLocaleString()}
                       {' · '}{timelineJob.paymentMethod === 'bank_transfer' ? 'Bank' : 'COD'}
+                      {timelineJob.bundleId ? ' · Grouped leg' : ' · Solo'}
                     </div>
+                    <div style={{ fontSize: 13 }}>Customer: {timelineJob.customer?.name || '—'} · Rider: {timelineJob.rider?.name || '—'}</div>
                     <div style={{ fontSize: 13 }}>Pickup: {timelineJob.pickup?.description}</div>
                     <div style={{ fontSize: 13, marginBottom: 8 }}>Drop-off: {timelineJob.dropoff?.description}</div>
                     {timelineJob.isMultiStop && Array.isArray(timelineJob.stops) && timelineJob.stops.length > 0 && (
-                      <div style={{ fontSize: 12, marginBottom: 10, padding: 8, background: '#f8fafc', borderRadius: 8 }}>
-                        <strong>All stops</strong>
-                        <ol style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                      <div style={{ marginBottom: 12 }}>
+                        <strong style={{ fontSize: 13 }}>Stops</strong>
+                        <ol style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12 }}>
                           {timelineJob.stops
                             .slice()
                             .sort((a, b) => (a.sequence || 0) - (b.sequence || 0))
-                            .map((st, i) => (
-                              <li key={i}>
-                                {(st.type || 'stop')}
-                                {st.sequence != null ? ` #${st.sequence}` : ''}: {st.description || '—'}
-                                {st.outOfSequence ? (
-                                  <span style={{ color: '#b45309', marginLeft: 6, fontWeight: 600 }}>
-                                    · Completed out of suggested order
-                                    {st.suggestedSequenceAtTime != null
-                                      ? ` (suggested #${st.suggestedSequenceAtTime})`
-                                      : ''}
-                                  </span>
-                                ) : null}
+                            .map((st, idx) => (
+                              <li key={st._id || idx} style={{ marginBottom: 4 }}>
+                                {st.type || 'stop'} · {st.address || st.description || '—'}
+                                {st.status ? ` · ${st.status}` : ''}
                               </li>
                             ))}
                         </ol>
@@ -1358,43 +1331,179 @@ const AdminDashboard = () => {
                       </div>
                     ))}
                     <JobMediaGallery job={timelineJob} title="All job media" />
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }} onClick={(e) => e.stopPropagation()}>
+                      {!['completed','cancelled'].includes(timelineJob.status) && (
+                        <button type="button" className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => cancelJobAdmin(timelineJob._id)}>Cancel job</button>
+                      )}
+                    </div>
                   </div>
+                ) : (
+                <>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12, alignItems: 'center' }}>
+                  {[
+                    { id: 'all', label: 'All jobs' },
+                    { id: 'solo', label: 'Solo jobs' },
+                    { id: 'grouped', label: 'Grouped trips' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={jobsListMode === opt.id ? 'btn btn-primary' : 'btn btn-secondary'}
+                      style={{ padding: '6px 12px', fontSize: 12 }}
+                      onClick={() => setJobsListMode(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                  <input
+                    type="search"
+                    value={jobsSearch}
+                    onChange={(e) => setJobsSearch(e.target.value)}
+                    placeholder="Search job code, customer, rider, address…"
+                    style={{ padding: '8px 12px', borderRadius: 8, border: '1px solid var(--gray-200)', minWidth: 200, flex: '1 1 220px' }}
+                  />
+                </div>
+
+                {(() => {
+                  const q = jobsSearch.trim().toLowerCase();
+                  const matchJob = (j) => {
+                    if (!q) return true;
+                    const hay = [
+                      j.jobId,
+                      j.status,
+                      j.customer?.name,
+                      j.rider?.name,
+                      j.pickup?.description,
+                      j.dropoff?.description,
+                      j.paymentMethod,
+                      String(j.bundleId || ''),
+                    ]
+                      .filter(Boolean)
+                      .join(' ')
+                      .toLowerCase();
+                    return hay.includes(q);
+                  };
+                  const soloJobs = jobs.filter((j) => !j.bundleId).filter(matchJob);
+                  const groupedMap = new Map();
+                  jobs.filter((j) => j.bundleId).forEach((j) => {
+                    const k = String(j.bundleId);
+                    if (!groupedMap.has(k)) groupedMap.set(k, []);
+                    groupedMap.get(k).push(j);
+                  });
+                  let groupedList = [...groupedMap.entries()].map(([bid, legs]) => ({
+                    bundleId: bid,
+                    legs,
+                    head: legs[0],
+                    tripTotal: legs.reduce(
+                      (sum, x) =>
+                        sum + (Number(x.finalGroupedPrice) || Number(x.agreedPrice) || Number(x.suggestedPrice) || 0),
+                      0
+                    ),
+                  }));
+                  if (q) {
+                    groupedList = groupedList.filter(
+                      (g) => g.legs.some(matchJob) || String(g.bundleId).toLowerCase().includes(q)
+                    );
+                  }
+                  const showSolo = jobsListMode === 'all' || jobsListMode === 'solo';
+                  const showGrouped = jobsListMode === 'all' || jobsListMode === 'grouped';
+                  return (
+                    <>
+                      {showGrouped && groupedList.length > 0 && (
+                        <div style={{ marginBottom: 16 }}>
+                          <h3 style={{ fontSize: 15, margin: '0 0 10px' }}>
+                            Grouped deliveries ({groupedList.length})
+                          </h3>
+                          {groupedList.slice(0, 80).map((g) => (
+                            <div
+                              key={g.bundleId}
+                              className="card"
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => openJobTimeline(g.head._id)}
+                              onKeyDown={(e) => e.key === 'Enter' && openJobTimeline(g.head._id)}
+                              style={{ padding: 12, marginBottom: 8, borderLeft: '4px solid var(--primary)', cursor: 'pointer' }}
+                            >
+                              <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <strong>Grouped · {g.legs.length} leg(s)</strong>
+                                  <span className="badge badge-info" style={{ marginLeft: 8 }}>{g.head?.status}</span>
+                                  <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                                    Rider: {g.head?.rider?.name || '—'} · Total ₦{g.tripTotal.toLocaleString()}
+                                  </div>
+                                  <ul style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: 12 }}>
+                                    {g.legs.map((leg) => (
+                                      <li key={leg._id} style={{ marginBottom: 4 }}>
+                                        <strong>{leg.jobId}</strong> · {leg.customer?.name || 'Customer'} ·{' '}
+                                        {(leg.pickup?.description || '').slice(0, 40)} → {(leg.dropoff?.description || '').slice(0, 40)} · ₦
+                                        {(Number(leg.finalGroupedPrice) || Number(leg.agreedPrice) || Number(leg.suggestedPrice) || 0).toLocaleString()}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }} onClick={(e) => e.stopPropagation()}>
+                                  <button type="button" className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => openJobTimeline(g.head._id)}>Details</button>
+                                  {!['completed','cancelled'].includes(g.head?.status) && (
+                                    <button type="button" className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => cancelJobAdmin(g.head._id)}>Cancel leg</button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {showSolo && (
+                        <div>
+                          {jobsListMode !== 'solo' && <h3 style={{ fontSize: 15, margin: '0 0 10px' }}>Solo jobs</h3>}
+                          {soloJobs.slice(0, 80).map((j) => (
+                  <div
+                    key={j._id}
+                    className="card"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => openJobTimeline(j._id)}
+                    onKeyDown={(e) => e.key === 'Enter' && openJobTimeline(j._id)}
+                    style={{ padding: 12, marginBottom: 8, cursor: 'pointer' }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}><strong>{j.jobId}</strong><span className="badge badge-info">{j.status}</span></div>
+                    <div style={{ fontSize: 13, color: 'var(--gray-500)' }}>{j.customer?.name} → {j.rider?.name || '—'}</div>
+                    <div style={{ fontSize: 12 }}>₦{(j.amountDue != null ? j.amountDue : (j.agreedPrice || j.suggestedPrice || 0)).toLocaleString()}{j.merchantSelfBooking ? ' (platform fee)' : ''} · {j.paymentMethod || '—'}</div>
+                    <div style={{ fontSize: 12, color: 'var(--gray-500)' }}>
+                      {(j.pickup?.description || '').slice(0, 48)} → {(j.dropoff?.description || '').slice(0, 48)}
+                    </div>
+                    <div style={{ marginTop: 8 }} onClick={(e) => e.stopPropagation()}>
+                      <button className="btn btn-primary" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => openJobTimeline(j._id)}>View details</button>
+                    </div>
+                  </div>
+                          ))}
+                          {soloJobs.length === 0 && jobsListMode !== 'grouped' && (
+                            <p style={{ color: 'var(--gray-500)', fontSize: 13 }}>No solo jobs match.</p>
+                          )}
+                        </div>
+                      )}
+                      {jobsListMode === 'grouped' && groupedList.length === 0 && (
+                        <p style={{ color: 'var(--gray-500)', fontSize: 13 }}>No grouped trips match.</p>
+                      )}
+                    </>
+                  );
+                })()}
+                </>
                 )}
               </div>
             )}
 
-            {tab === 'disputes' && (
+            
+{tab === 'disputes' && (
               <div>
                 {disputes.length === 0 ? <p style={{ color: 'var(--gray-500)' }}>No disputes</p> : disputes.map((j) => (
                   <div key={j._id} className="card" style={{ marginBottom: 12 }}>
                     <strong>{j.jobId}</strong> <span className="badge badge-danger">{j.status}</span>
                     <p style={{ fontSize: 13, color: 'var(--gray-500)' }}>{j.customer?.name} → {j.rider?.name || '—'}</p>
                     {j.freezeReason && <p style={{ fontSize: 12, color: 'var(--danger)' }}>{j.freezeReason}</p>}
-                    {j.disputeWindowEndsAt && (
-                      <p style={{ fontSize: 12, color: 'var(--gray-500)' }}>
-                        Report window ends {new Date(j.disputeWindowEndsAt).toLocaleString()}
-                      </p>
-                    )}
-                    {(j.disputeReports || []).length > 0 && (
-                      <div style={{ fontSize: 12, marginTop: 8, padding: 8, background: 'var(--gray-50)', borderRadius: 8 }}>
-                        <strong>Reports</strong>
-                        {(j.disputeReports || []).map((r, idx) => (
-                          <div key={r._id || idx} style={{ marginTop: 6 }}>
-                            <span className="badge">{r.status || 'open'}</span>{' '}
-                            {r.reporterRole}: {r.reasonLabel || r.reasonId}
-                            {r.note ? ` — ${r.note}` : ''}
-                            {r.reporter?.name ? ` (${r.reporter.name})` : ''}
-                          </div>
-                        ))}
-                      </div>
-                    )}
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
-                      <button className="btn btn-primary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'credit_customer')}>Wallet credit customer</button>
-                      <button className="btn btn-primary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'pay_rider')}>Pay rider available</button>
-                      <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'split')}>Split credit</button>
-                      <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'reject')}>Reject report</button>
-                      <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'release_clearance')}>Unfreeze only</button>
-                      <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'resolve_pay_rider')}>Legacy: pay rider + complete</button>
+                      <button className="btn btn-primary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'resolve_pay_rider')}>Pay rider + complete</button>
+                      <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'resolve_refund_customer')}>Customer side</button>
+                      <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'resolve_partial')}>Partial pay</button>
                       <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => disputeAction(j._id, 'resolve_requeue')}>Requeue offers</button>
                       <button className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => openJobTimeline(j._id)}>Details</button>
                     </div>
@@ -2590,6 +2699,39 @@ const AdminDashboard = () => {
             )}
 
             {tab === 'settings' && (
+              <div>
+
+                {(isAdmin || can('dataTools')) && (
+                <div className="card" style={{ padding: 12, marginBottom: 16, maxWidth: 560 }}>
+                  <strong style={{ fontSize: 13 }}>Data tools</strong>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                    <button type="button" className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={() => purgeDataCategory('kyc_docs')}>Clear all KYC media</button>
+                    <button type="button" className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={() => purgeDataCategory('bike_docs')}>Clear all bike documents</button>
+                    <button type="button" className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={() => purgeDataCategory('job_media')}>Clear all job media</button>
+                    <button type="button" className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={() => purgeDataCategory('withdrawals')}>Clear all withdraw records</button>
+                    <button type="button" className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={() => purgeDataCategory('notifications')}>Clear all notifications</button>
+                  </div>
+                  <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--gray-200)' }}>
+                    <strong style={{ fontSize: 13 }}>Delete jobs</strong>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8, alignItems: 'center' }}>
+                      <button type="button" className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 10px', borderColor: '#b91c1c', color: '#b91c1c' }} onClick={deleteAllJobs}>
+                        Delete ALL jobs
+                      </button>
+                      <input
+                        value={deleteJobCode}
+                        onChange={(e) => setDeleteJobCode(e.target.value)}
+                        placeholder="Job ID e.g. ZD-1234-ABCD"
+                        style={{ padding: '6px 10px', fontSize: 13, minWidth: 180, flex: '1 1 160px' }}
+                      />
+                      <button type="button" className="btn btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={deleteJobByCode}>
+                        Delete this job
+                      </button>
+                    </div>
+                  </div>
+                  <p style={{ fontSize: 11, color: 'var(--gray-500)', marginTop: 8, marginBottom: 0 }}>Use carefully. Delete job works for corridor / any active job.</p>
+                </div>
+                )}
+
               <div className="card" style={{ maxWidth: 560 }}>
                 <h2 style={{ fontSize: 18, marginBottom: 16 }}>Platform settings</h2>
                 <form onSubmit={saveSettings}>
@@ -2757,6 +2899,7 @@ const AdminDashboard = () => {
                   </div>
                   <button type="submit" className="btn btn-primary btn-block" disabled={settingsSaving}>{settingsSaving ? 'Saving...' : 'Save settings'}</button>
                 </form>
+              </div>
               </div>
             )}
           </>

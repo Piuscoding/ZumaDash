@@ -37,18 +37,6 @@ const TrackDelivery = () => {
   const [job, setJob] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [cancelOpen, setCancelOpen] = useState(false);
-  const [reportOpen, setReportOpen] = useState(false);
-  const [disputeReasons, setDisputeReasons] = useState([]);
-  const [reportReasonId, setReportReasonId] = useState('');
-  const [reportNote, setReportNote] = useState('');
-  const [reportBusy, setReportBusy] = useState(false);
-  const [reportMsg, setReportMsg] = useState('');
-  const [cancelReasons, setCancelReasons] = useState([]);
-  const [cancelReasonId, setCancelReasonId] = useState('');
-  const [cancelNote, setCancelNote] = useState('');
-  const [cancelBusy, setCancelBusy] = useState(false);
-  const [cancelMsg, setCancelMsg] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [proofFile, setProofFile] = useState(null);
@@ -437,8 +425,16 @@ const TrackDelivery = () => {
     job &&
     (job.isMultiStop || job.bundleId || job.batchScoped)
   );
+  // Booker = account that owns the job (customer or merchant open-market / own booker)
   const isCustomer = user?.role === 'customer';
-  const isAdmin = user?.role === 'admin';
+  const isMerchantBooker =
+    user?.role === 'merchant' &&
+    job.customer &&
+    String(job.customer._id || job.customer) === String(user._id || user.id);
+  // Open-market merchant jobs get the same offer / Save Money UI as customers
+  // (fleet private merchantSelfBooking still uses this when they are the job.customer)
+  const isBooker = isCustomer || isMerchantBooker;
+  const isAdmin = user?.role === 'admin' || user?.role === 'manager';
 
   const openMedia = (url, type = 'image') => {
     if (!url) return;
@@ -530,103 +526,6 @@ const TrackDelivery = () => {
     }
   };
 
-
-
-  const loadDisputeReasons = async () => {
-    try {
-      const res = await api.get('/api/jobs/dispute-reasons');
-      setDisputeReasons(res.data.reasons || []);
-      if (res.data.reasons?.length && !reportReasonId) {
-        setReportReasonId(res.data.reasons[0].id);
-      }
-    } catch (_) {
-      setDisputeReasons([]);
-    }
-  };
-
-  const openReportPanel = async () => {
-    setReportMsg('');
-    setReportOpen(true);
-    await loadDisputeReasons();
-  };
-
-  const handleReportJob = async () => {
-    if (!job?._id || !reportReasonId) {
-      setReportMsg('Select a reason');
-      return;
-    }
-    if (!window.confirm('Submit a report on this delivery? Support will review.')) return;
-    setReportBusy(true);
-    setReportMsg('');
-    try {
-      const res = await api.post(`/api/jobs/${job._id}/report`, {
-        reasonId: reportReasonId,
-        note: reportNote,
-      });
-      setReportMsg(res.data.message || 'Report submitted');
-      setReportOpen(false);
-      if (typeof fetchJob === 'function') await fetchJob();
-      else window.location.reload();
-    } catch (err) {
-      setReportMsg(err.response?.data?.message || err.message || 'Report failed');
-    } finally {
-      setReportBusy(false);
-    }
-  };
-
-  const loadCancelReasons = async () => {
-    try {
-      const res = await api.get('/api/jobs/cancel-reasons');
-      setCancelReasons(res.data.reasons || []);
-      if (res.data.reasons?.length && !cancelReasonId) {
-        setCancelReasonId(res.data.reasons[0].id);
-      }
-    } catch (_) {
-      setCancelReasons([]);
-    }
-  };
-
-  const openCancelPanel = async () => {
-    setCancelMsg('');
-    setCancelOpen(true);
-    await loadCancelReasons();
-  };
-
-  const handleCancelJob = async () => {
-    if (!job?._id || !cancelReasonId) {
-      setCancelMsg('Select a reason');
-      return;
-    }
-    if (
-      !window.confirm(
-        job?.rider
-          ? 'Cancel this delivery? A rider compensation fine may apply; the rest returns as wallet credit.'
-          : 'Cancel this delivery? Bank payments are returned as wallet credit (VAT may be retained).'
-      )
-    ) {
-      return;
-    }
-    setCancelBusy(true);
-    setCancelMsg('');
-    try {
-      const res = await api.post(`/api/jobs/${job._id}/cancel`, {
-        reasonId: cancelReasonId,
-        note: cancelNote,
-      });
-      setCancelMsg(res.data.message || 'Cancelled');
-      setCancelOpen(false);
-      // refresh job
-      if (typeof fetchJob === 'function') await fetchJob();
-      else if (typeof loadJob === 'function') await loadJob();
-      else window.location.reload();
-    } catch (err) {
-      setCancelMsg(err.response?.data?.message || err.message || 'Cancel failed');
-    } finally {
-      setCancelBusy(false);
-    }
-  };
-
-
   return (
     <div style={{ minHeight: '100vh', background: 'var(--gray-50)' }}>
       <RoleNavbar />
@@ -641,58 +540,7 @@ const TrackDelivery = () => {
           </div>
         )}
 
-        
-        {job && job.status === 'cancelled' && (
-          <div
-            className="card"
-            style={{
-              padding: 14,
-              marginBottom: 14,
-              border: '1px solid #fecaca',
-              background: '#fef2f2',
-            }}
-          >
-            <strong style={{ color: '#991b1b' }}>This delivery was cancelled</strong>
-            {job.cancelInfo?.reasonLabel ? (
-              <p style={{ fontSize: 13, margin: '6px 0 0' }}>Reason: {job.cancelInfo.reasonLabel}</p>
-            ) : null}
-            {job.cancelInfo?.note ? (
-              <p style={{ fontSize: 13, margin: '4px 0 0', color: 'var(--gray-600)' }}>{job.cancelInfo.note}</p>
-            ) : null}
-            {Number(job.cancelInfo?.customerCreditIssued) > 0 ? (
-              <p style={{ fontSize: 13, margin: '6px 0 0' }}>
-                Wallet credit issued: ₦{Number(job.cancelInfo.customerCreditIssued).toLocaleString()}
-                {Number(job.cancelInfo?.vatRetained) > 0
-                  ? ` (VAT retained ₦${Number(job.cancelInfo.vatRetained).toLocaleString()})`
-                  : ''}
-              </p>
-            ) : null}
-            {Number(job.cancelInfo?.riderFineIssued) > 0 ? (
-              <p style={{ fontSize: 13, margin: '4px 0 0' }}>
-                Rider compensation: ₦{Number(job.cancelInfo.riderFineIssued).toLocaleString()}
-              </p>
-            ) : null}
-          </div>
-        )}
-
-        {job && (job.status === 'disputed' || job.isFrozen) && !['admin', 'manager'].includes(user?.role) && (
-          <div
-            className="card"
-            style={{
-              padding: 14,
-              marginBottom: 14,
-              border: '1px solid #fde68a',
-              background: '#fffbeb',
-            }}
-          >
-            <strong style={{ color: '#92400e' }}>Under review</strong>
-            <p style={{ fontSize: 13, margin: '6px 0 0', color: 'var(--gray-700)' }}>
-              This delivery is being reviewed. You will be notified when there is an update.
-            </p>
-          </div>
-        )}
-
-{hasRemaining && (
+        {hasRemaining && (
           <div
             style={{
               position: 'relative',
@@ -733,7 +581,7 @@ const TrackDelivery = () => {
                 
             {isCustomerUser && job.remainingPaymentRiderDeclined && (
               <p style={{ fontSize: 13, color: '#92400e', marginBottom: 12, fontWeight: 600 }}>
-                The rider stepped away. Pay the remaining balance below. This job reopens for other riders only after the system approves this payment (or cancels the delivery).
+                The rider stepped away. Pay the remaining balance below. This job reopens for other riders only after admin approves this payment (or cancels the delivery).
               </p>
             )}
 {!job.remainingPaymentSubmitted ? (
@@ -767,7 +615,7 @@ const TrackDelivery = () => {
                 <p style={{ fontSize: 14, marginBottom: 12 }}>
                   {job.remainingPaymentSubmitted
                     ? 'Customer submitted the remaining payment. Waiting for admin confirmation. Do not start the delivery yet.'
-                    : 'Customer must pay the remaining balance. Delivery is paused until the system approves.'}
+                    : 'Customer must pay the remaining balance. Delivery is paused until admin approves.'}
                 </p>
                 {canDecline && (
                   <button
@@ -1052,28 +900,6 @@ const TrackDelivery = () => {
               >
                 <div style={{ fontSize: 12, color: 'var(--gray-500)', marginBottom: 6 }}>
                   {job.paymentMethod === 'bank_transfer' ? 'Bank transfer' : 'Cash on delivery'}
-
-            {job.matchSource === 'enroute' && (
-              <div
-                style={{
-                  marginBottom: 12,
-                  padding: '10px 12px',
-                  background: 'rgba(16, 185, 129, 0.08)',
-                  border: '1px solid rgba(16, 185, 129, 0.3)',
-                  borderRadius: 8,
-                  fontSize: 13,
-                }}
-              >
-                Matched <strong>en-route</strong>
-                {job.enrouteDiscountPercentApplied != null
-                  ? ` · ${job.enrouteDiscountPercentApplied}% discount applied`
-                  : ''}
-                {job.originalSoloPrice != null && job.finalGroupedPrice != null
-                  ? ` · ₦${Number(job.originalSoloPrice).toLocaleString()} → ₦${Number(job.finalGroupedPrice).toLocaleString()}`
-                  : ''}
-              </div>
-            )}
-
                   {job.finalGroupedPrice != null || job.poolStatus === 'grouped' || job.bundleId
                     ? ' · Grouped price'
                     : job.agreedPrice
@@ -1095,34 +921,11 @@ const TrackDelivery = () => {
                     ? grouped
                     : Number(job.agreedPrice) || Number(job.suggestedPrice) || 0;
                   const vat = Number(job.vatAmount) || 0;
-                  const gross = price + vat;
-                  let paid = Number(job.amountPaid) || 0;
-                  const isBank = job.paymentMethod === 'bank_transfer';
-                  // Legacy/bad data: approval stored service only (paid === price) while VAT was charged.
-                  // After payment approval, treat as fully paid for bank jobs still showing VAT as balance.
-                  const postApproval = [
-                    'pending_offers',
-                    'accepted',
-                    'live',
-                    'picked',
-                    'delivered',
-                    'pending_clearance',
-                    'completed',
-                  ].includes(String(job.status));
-                  if (
-                    isBank &&
-                    postApproval &&
-                    vat > 0 &&
-                    paid > 0 &&
-                    paid < gross &&
-                    Math.round(paid) === Math.round(price)
-                  ) {
-                    paid = gross;
-                  }
-                  // COD: full gross is due on delivery (unless credits already in amountPaid)
-                  const totalPay = isBank
-                    ? Math.max(0, gross - paid)
-                    : Math.max(0, gross - paid);
+                  const paid = Number(job.amountPaid) || 0;
+                  const totalPay =
+                    job.paymentMethod === 'bank_transfer'
+                      ? Math.max(0, price + vat - paid)
+                      : price + vat;
                   return (
                     <>
                       {isGrouped && original > 0 && original !== price && (
@@ -1228,7 +1031,7 @@ const TrackDelivery = () => {
                 />
 
         {/* Step 9 – Save Money pool waiting (customer only; mode-aware messages) */}
-        {isCustomer && job.poolStatus === 'waiting' && (
+        {isBooker && job.poolStatus === 'waiting' && (
           <div className="card" style={{ padding: 16, marginTop: 12, marginBottom: 12, background: '#f0fdf4', border: '1px solid #86efac' }}>
             {saveMoneyMode === 'user_choice' ? (
               <>
@@ -1250,157 +1053,7 @@ const TrackDelivery = () => {
         )}
 
         {/* NOW-15 customer offers – hidden while still in Save Money pool */}
-        
-        {isCustomerUser &&
-          (
-            (
-              !job.rider &&
-              ['pending_offers', 'pending_payment_approval'].includes(job.status)
-            ) ||
-            (
-              job.rider &&
-              ['accepted', 'live'].includes(job.status) &&
-              job.paymentMethod === 'bank_transfer'
-            )
-          ) && (
-            <div className="card" style={{ padding: 14, marginBottom: 14 }}>
-              <strong style={{ fontSize: 14 }}>Cancel delivery</strong>
-              <p style={{ fontSize: 13, color: 'var(--gray-600)', margin: '6px 0 10px' }}>
-                {!job.rider
-                  ? 'Available before a rider accepts. Bank transfers return as wallet credit (not cash). COD cancels with nothing to refund.'
-                  : 'A rider is already on this job. Cancelling credits your wallet minus an admin-set rider compensation fine. COD cannot be cancelled after accept.'}
-              </p>
-              {!cancelOpen ? (
-                <button type="button" className="btn btn-secondary" onClick={openCancelPanel}>
-                  Cancel delivery
-                </button>
-              ) : (
-                <div>
-                  <div className="form-group">
-                    <label>Reason</label>
-                    <select
-                      value={cancelReasonId}
-                      onChange={(e) => setCancelReasonId(e.target.value)}
-                    >
-                      {(cancelReasons || []).map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label>Note (optional)</label>
-                    <textarea
-                      rows={2}
-                      value={cancelNote}
-                      onChange={(e) => setCancelNote(e.target.value)}
-                      placeholder="Optional details"
-                    />
-                  </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={cancelBusy}
-                      onClick={handleCancelJob}
-                    >
-                      {cancelBusy ? 'Cancelling…' : 'Confirm cancel'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      disabled={cancelBusy}
-                      onClick={() => setCancelOpen(false)}
-                    >
-                      Back
-                    </button>
-                  </div>
-                </div>
-              )}
-              {cancelMsg ? (
-                <p style={{ fontSize: 13, marginTop: 8, color: 'var(--gray-700)' }}>{cancelMsg}</p>
-              ) : null}
-            </div>
-          )}
-
-        {job &&
-          user &&
-          ['delivered', 'pending_clearance', 'completed', 'disputed'].includes(job.status) &&
-          (isCustomerUser ||
-            (user.role === 'rider' && job.rider && String(job.rider._id || job.rider) === String(user._id)) ||
-            user.role === 'merchant') &&
-          (!job.disputeWindowEndsAt || new Date(job.disputeWindowEndsAt).getTime() > Date.now()) &&
-          !(job.disputeReports || []).some(
-            (r) =>
-              String(r.reporter?._id || r.reporter) === String(user._id) &&
-              ['open', 'under_review'].includes(r.status || 'open')
-          ) && (
-            <div className="card" style={{ padding: 14, marginBottom: 14 }}>
-              <strong style={{ fontSize: 14 }}>Report delivery</strong>
-              <p style={{ fontSize: 13, color: 'var(--gray-600)', margin: '6px 0 10px' }}>
-                Available for a limited time after delivery
-                {job.disputeWindowEndsAt
-                  ? ` (until ${new Date(job.disputeWindowEndsAt).toLocaleString()})`
-                  : ''}
-                . This opens a case for support — it is not a cancel.
-              </p>
-              {!reportOpen ? (
-                <button type="button" className="btn btn-secondary" onClick={openReportPanel}>
-                  Report delivery
-                </button>
-              ) : (
-                <div>
-                  <div className="form-group">
-                    <label>Reason</label>
-                    <select
-                      value={reportReasonId}
-                      onChange={(e) => setReportReasonId(e.target.value)}
-                    >
-                      {(disputeReasons || []).map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label>Details (optional)</label>
-                    <textarea
-                      rows={3}
-                      value={reportNote}
-                      onChange={(e) => setReportNote(e.target.value)}
-                      placeholder="Describe what went wrong"
-                    />
-                  </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={reportBusy}
-                      onClick={handleReportJob}
-                    >
-                      {reportBusy ? 'Submitting…' : 'Submit report'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      disabled={reportBusy}
-                      onClick={() => setReportOpen(false)}
-                    >
-                      Back
-                    </button>
-                  </div>
-                </div>
-              )}
-              {reportMsg ? (
-                <p style={{ fontSize: 13, marginTop: 8 }}>{reportMsg}</p>
-              ) : null}
-            </div>
-          )}
-
-
-        {isCustomer && job.status === 'pending_offers' && job.poolStatus !== 'waiting' && (
+        {isBooker && job.status === 'pending_offers' && job.poolStatus !== 'waiting' && (
           <div className="card" style={{ marginTop: 12 }}>
             <h3 style={{ fontSize: 15, marginBottom: 12 }}>Rider offers</h3>
             {(job.offers || []).filter((o) => ['pending', 'countered'].includes(o.status)).length === 0 && (
@@ -1586,29 +1239,42 @@ const TrackDelivery = () => {
                           }}
                         >
                           <div style={{ marginBottom: eligible || blockedDrop ? 8 : 0 }}>
-                            <span style={{ textTransform: 'capitalize' }}>{st.type}</span>
-                            {num}: {(st.description || '—').slice(0, 72)}
+                            <span style={{ textTransform: 'capitalize' }}>
+                              {st.type || (String(st.description || '').toLowerCase().includes('pickup') ? 'pickup' : 'stop')}
+                            </span>
+                            {num}: {(st.description || st.fieldAddress || '—').toString().slice(0, 120)}
                             {done ? ' · Done' : isNext ? ' · Next suggested' : ''}
                           </div>
                           {showRemoteEntry &&
-                            (st.entryJunction || st.ward) &&
-                            !done && (
+                            !done &&
+                            (st.entryJunction || st.ward || st.settlement || st.fieldAddress) && (
                               <div
                                 style={{
                                   fontSize: 12,
-                                  fontWeight: 400,
-                                  color: 'var(--gray-600)',
+                                  fontWeight: 500,
+                                  color: '#0f766e',
                                   marginBottom: 6,
+                                  lineHeight: 1.4,
                                 }}
                               >
                                 {st.entryJunction ? (
-                                  <>
-                                    Via: {st.entryJunction}
-                                    {st.ward ? ` · ${st.ward}` : ''}
-                                  </>
-                                ) : (
-                                  st.ward
-                                )}
+                                  <div>Entry: {st.entryJunction}</div>
+                                ) : null}
+                                {st.settlement ? (
+                                  <div style={{ fontWeight: 400, color: 'var(--gray-600)' }}>
+                                    Community: {st.settlement}
+                                  </div>
+                                ) : null}
+                                {st.ward ? (
+                                  <div style={{ fontWeight: 400, color: 'var(--gray-600)' }}>
+                                    Ward: {st.ward}
+                                  </div>
+                                ) : null}
+                                {st.fieldAddress ? (
+                                  <div style={{ fontWeight: 400, color: 'var(--gray-600)' }}>
+                                    Field address: {st.fieldAddress}
+                                  </div>
+                                ) : null}
                               </div>
                             )}
                           {!done && eligible && (

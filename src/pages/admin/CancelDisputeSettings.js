@@ -37,21 +37,6 @@ const CancelDisputeSettings = () => {
     disputeReasons: defaultDisputeReasons,
   });
 
-  // Admin tools
-  const [jobId, setJobId] = useState('');
-  const [cancelReasonId, setCancelReasonId] = useState('admin_cancel');
-  const [cancelNote, setCancelNote] = useState('');
-  const [applyRiderFine, setApplyRiderFine] = useState(false);
-  const [toolBusy, setToolBusy] = useState(false);
-  const [toolMsg, setToolMsg] = useState('');
-
-  const [customerId, setCustomerId] = useState('');
-  const [customerAmount, setCustomerAmount] = useState('');
-  const [customerNarration, setCustomerNarration] = useState('');
-
-  const [riderId, setRiderId] = useState('');
-  const [riderAmount, setRiderAmount] = useState('');
-  const [riderNarration, setRiderNarration] = useState('');
 
   const applyCancelDisputeFromSettings = (c = {}) => {
     setCfg({
@@ -175,75 +160,8 @@ const CancelDisputeSettings = () => {
     });
   };
 
-  const adminCancel = async () => {
-    if (!jobId.trim()) {
-      setToolMsg('Enter job Mongo id or use the job id from admin jobs');
-      return;
-    }
-    if (!window.confirm('Cancel this job as admin?')) return;
-    setToolBusy(true);
-    setToolMsg('');
-    try {
-      const res = await api.post(`/api/admin/jobs/${jobId.trim()}/cancel`, {
-        reasonId: cancelReasonId || 'admin_cancel',
-        note: cancelNote,
-        applyRiderFine: !!applyRiderFine,
-      });
-      setToolMsg(
-        res.data.message +
-          (res.data.creditIssued ? ` · Customer credit ₦${Number(res.data.creditIssued).toLocaleString()}` : '') +
-          (res.data.riderFineIssued ? ` · Rider fine ₦${Number(res.data.riderFineIssued).toLocaleString()}` : '')
-      );
-    } catch (e) {
-      setToolMsg(e.response?.data?.message || e.message || 'Cancel failed');
-    } finally {
-      setToolBusy(false);
-    }
-  };
 
-  const creditCustomer = async () => {
-    if (!customerId.trim() || !customerAmount) {
-      setToolMsg('Customer id and amount required');
-      return;
-    }
-    setToolBusy(true);
-    setToolMsg('');
-    try {
-      const res = await api.post(`/api/admin/customers/${customerId.trim()}/wallet-credit`, {
-        amount: Number(customerAmount),
-        narration: customerNarration || 'Admin credit',
-      });
-      setToolMsg(
-        `${res.data.message}. Balance ₦${Number(res.data.walletCreditBalance || 0).toLocaleString()}`
-      );
-    } catch (e) {
-      setToolMsg(e.response?.data?.message || e.message || 'Credit failed');
-    } finally {
-      setToolBusy(false);
-    }
-  };
 
-  const creditRider = async () => {
-    if (!riderId.trim() || !riderAmount) {
-      setToolMsg('Rider id and amount required');
-      return;
-    }
-    setToolBusy(true);
-    setToolMsg('');
-    try {
-      const res = await api.post(`/api/admin/riders/${riderId.trim()}/earnings-credit`, {
-        amount: Number(riderAmount),
-        narration: riderNarration || 'Admin earnings credit',
-      });
-      setToolMsg(
-        `${res.data.message}. Available ₦${Number(res.data.availableBalance || 0).toLocaleString()}`
-      );
-    } catch (e) {
-      setToolMsg(e.response?.data?.message || e.message || 'Credit failed');
-    } finally {
-      setToolBusy(false);
-    }
-  };
 
   if (loading) {
     return (
@@ -259,6 +177,28 @@ const CancelDisputeSettings = () => {
   return (
     <div>
       <AdminNavbar />
+
+      <style>{`
+        @media (max-width: 768px) {
+          .reason-row {
+            grid-template-columns: 1fr 1fr !important;
+          }
+          .reason-row input,
+          .reason-row label,
+          .reason-row button {
+            width: 100%;
+          }
+          .reason-row label {
+            grid-column: 1 / -1;
+          }
+        }
+        @media (max-width: 480px) {
+          .reason-row {
+            grid-template-columns: 1fr !important;
+          }
+        }
+      `}</style>
+
       <div className="container" style={{ padding: '24px 16px', maxWidth: 900 }}>
         <h1 style={{ fontSize: 22, marginBottom: 8 }}>Cancel &amp; Dispute</h1>
         <p style={{ color: 'var(--gray-600)', fontSize: 14, marginBottom: 20 }}>
@@ -440,9 +380,10 @@ const CancelDisputeSettings = () => {
             {(cfg.cancelReasons || []).map((r, i) => (
               <div
                 key={r.id || i}
+                className="reason-row"
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: '1fr 2fr 80px 70px 40px',
+                  gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 2fr) minmax(64px, 80px) minmax(64px, 90px) 40px',
                   gap: 8,
                   alignItems: 'center',
                   marginTop: 10,
@@ -488,9 +429,10 @@ const CancelDisputeSettings = () => {
             {(cfg.disputeReasons || []).map((r, i) => (
               <div
                 key={r.id || i}
+                className="reason-row"
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: '1fr 2fr 80px 70px 40px',
+                  gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 2fr) minmax(64px, 80px) minmax(64px, 90px) 40px',
                   gap: 8,
                   alignItems: 'center',
                   marginTop: 10,
@@ -544,102 +486,6 @@ const CancelDisputeSettings = () => {
           </div>
         </form>
 
-        <hr style={{ margin: '28px 0' }} />
-
-        <h2 style={{ fontSize: 18 }}>Admin tools</h2>
-        {toolMsg ? (
-          <div className="alert alert-success" style={{ marginBottom: 12 }}>
-            {toolMsg}
-          </div>
-        ) : null}
-
-        <div className="card" style={{ padding: 16, marginBottom: 16 }}>
-          <h3 style={{ fontSize: 15, marginTop: 0 }}>Cancel a job</h3>
-          <p style={{ fontSize: 13, color: 'var(--gray-600)' }}>
-            Use the job&apos;s MongoDB <code>_id</code> from the admin jobs list. Bank jobs get wallet credit;
-            optional rider fine uses the amounts above.
-          </p>
-          <div className="form-group">
-            <label>Job id</label>
-            <input value={jobId} onChange={(e) => setJobId(e.target.value)} placeholder="Job _id" />
-          </div>
-          <div className="form-group">
-            <label>Reason</label>
-            <select value={cancelReasonId} onChange={(e) => setCancelReasonId(e.target.value)}>
-              {(cfg.cancelReasons || []).map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.label}
-                </option>
-              ))}
-              <option value="admin_cancel">Admin cancellation</option>
-            </select>
-          </div>
-          <div className="form-group">
-            <label>Note</label>
-            <input value={cancelNote} onChange={(e) => setCancelNote(e.target.value)} />
-          </div>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-            <input
-              type="checkbox"
-              checked={applyRiderFine}
-              onChange={(e) => setApplyRiderFine(e.target.checked)}
-            />
-            Apply rider fine (if a rider was on the job, bank only)
-          </label>
-          <button type="button" className="btn btn-primary" disabled={toolBusy} onClick={adminCancel}>
-            {toolBusy ? '…' : 'Cancel job'}
-          </button>
-        </div>
-
-        <div className="card" style={{ padding: 16, marginBottom: 16 }}>
-          <h3 style={{ fontSize: 15, marginTop: 0 }}>Credit customer wallet</h3>
-          <div className="form-group">
-            <label>Customer user id</label>
-            <input value={customerId} onChange={(e) => setCustomerId(e.target.value)} />
-          </div>
-          <div className="form-group">
-            <label>Amount (₦, positive grant / negative reduce)</label>
-            <input
-              type="number"
-              value={customerAmount}
-              onChange={(e) => setCustomerAmount(e.target.value)}
-            />
-          </div>
-          <div className="form-group">
-            <label>Narration</label>
-            <input
-              value={customerNarration}
-              onChange={(e) => setCustomerNarration(e.target.value)}
-              placeholder="Shows in wallet history"
-            />
-          </div>
-          <button type="button" className="btn btn-primary" disabled={toolBusy} onClick={creditCustomer}>
-            Apply customer credit
-          </button>
-        </div>
-
-        <div className="card" style={{ padding: 16, marginBottom: 16 }}>
-          <h3 style={{ fontSize: 15, marginTop: 0 }}>Credit rider available balance</h3>
-          <div className="form-group">
-            <label>Rider user id</label>
-            <input value={riderId} onChange={(e) => setRiderId(e.target.value)} />
-          </div>
-          <div className="form-group">
-            <label>Amount (₦, positive only)</label>
-            <input type="number" min={1} value={riderAmount} onChange={(e) => setRiderAmount(e.target.value)} />
-          </div>
-          <div className="form-group">
-            <label>Narration</label>
-            <input
-              value={riderNarration}
-              onChange={(e) => setRiderNarration(e.target.value)}
-              placeholder="Shows in earnings ledger"
-            />
-          </div>
-          <button type="button" className="btn btn-primary" disabled={toolBusy} onClick={creditRider}>
-            Apply rider credit
-          </button>
-        </div>
       </div>
     </div>
   );

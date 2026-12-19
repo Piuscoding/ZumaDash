@@ -11,38 +11,64 @@ const AdminNavbar = () => {
   const { platformName } = useBranding();
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
+  const isAdmin = user?.role === 'admin';
+  const mp = user?.managerPermissions || {};
+  const navOk = (key) => isAdmin || mp[key] === true;
 
   const mobileLinks = [
     { to: '/admin', label: t('nav.dashboard') },
-    { to: '/admin/create-customer', label: t('admin.createCustomer') },
-    { to: '/admin/book', label: t('admin.bookForCustomer') },
-    { to: '/admin/applications', label: t('admin.applyForUser') },
-    { to: '/admin/grouping', label: 'Grouping & AI' },
-    { to: '/admin/cancel-dispute', label: 'Cancel & Dispute' },
+    navOk('createCustomer') && { to: '/admin/create-customer', label: 'Register' },
+    navOk('bookForCustomer') && { to: '/admin/book', label: 'Book' },
+    navOk('applications') && { to: '/admin/applications', label: 'Applications' },
+    navOk('grouping') && { to: '/admin/grouping', label: 'Grouping' },
+    navOk('cancelDispute') && { to: '/admin/cancel-dispute', label: 'Cancel' },
+    navOk('credits') && { to: '/admin/credits', label: 'Credits' },
     { to: '/support', label: t('nav.support') },
     { to: '/notifications', label: t('nav.notifications') },
-    { to: '/profile', label: t('nav.profile') },
-    { to: '/', label: t('admin.publicSite') },
     { label: t('nav.logout'), onClick: logout },
-  ];
+  ].filter(Boolean);
 
   return (
     <nav className="sticky top-0 z-[200] bg-secondary text-white shadow-md">
       <div className="container flex items-center justify-between min-h-[64px] gap-3">
         <Link to="/admin" className="flex items-center gap-2.5 font-extrabold text-lg text-white shrink-0">
           <BrandLogo size={44} />
-          <span className="truncate max-w-[140px] sm:max-w-[200px]">{platformName} {t('admin.adminLabel')}</span>
+          <span className="truncate max-w-[120px] sm:max-w-[180px]">{platformName} Admin</span>
         </Link>
 
-        <div className="hidden lg:flex items-center gap-3 text-sm font-medium flex-wrap justify-end">
-          <Link to="/admin/create-customer" className="text-white/90 hover:text-white">{t('admin.createCustomer')}</Link>
-          <Link to="/admin/book" className="text-white/90 hover:text-white">{t('admin.bookForCustomer')}</Link>
-          <Link to="/admin/applications" className="text-white/90 hover:text-white">{t('admin.applyForUser')}</Link>
-          <Link to="/admin/grouping" className="text-white/90 hover:text-white">Grouping & AI</Link>
-          <Link to="/admin/cancel-dispute" className="text-white/90 hover:text-white">Cancel & Dispute</Link>
+        <div className="hidden lg:flex items-center gap-2.5 text-sm font-medium flex-wrap justify-end">
+          {navOk('createCustomer') && (
+            <Link to="/admin/create-customer" className="text-white/90 hover:text-white" title="Register customer">
+              Register
+            </Link>
+          )}
+          {navOk('bookForCustomer') && (
+            <Link to="/admin/book" className="text-white/90 hover:text-white" title="Book for customer">
+              Book
+            </Link>
+          )}
+          {navOk('applications') && (
+            <Link to="/admin/applications" className="text-white/90 hover:text-white" title="Rider / merchant application">
+              Apply
+            </Link>
+          )}
+          {navOk('grouping') && (
+            <Link to="/admin/grouping" className="text-white/90 hover:text-white" title="Grouping & AI">
+              Grouping
+            </Link>
+          )}
+          {navOk('cancelDispute') && (
+            <Link to="/admin/cancel-dispute" className="text-white/90 hover:text-white" title="Cancel & Dispute">
+              Cancel
+            </Link>
+          )}
+          {navOk('credits') && (
+            <Link to="/admin/credits" className="text-white/90 hover:text-white" title="Credits">
+              Credits
+            </Link>
+          )}
           <span className="text-white/50">|</span>
-          <span className="text-white/70 text-xs">{user?.name}</span>
-          <Link to="/" className="text-white/90 hover:text-white">{t('admin.publicSite')}</Link>
+          <span className="text-white/70 text-xs truncate max-w-[100px]">{user?.name}</span>
           <button type="button" onClick={logout} className="text-white/80 hover:text-white text-sm font-medium bg-transparent">
             {t('nav.logout')}
           </button>

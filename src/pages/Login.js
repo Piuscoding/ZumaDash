@@ -67,12 +67,13 @@ const Login = () => {
       }
 
       // Guest pending booking (only after verified)
+      // Customers and merchants may complete; riders (and other roles) are held for support
       if (getPendingBooking()) {
         const role = user.role || 'customer';
         const tok = localStorage.getItem('zumadash_token');
         if (tok) api.defaults.headers.common['Authorization'] = `Bearer ${tok}`;
 
-        if (role === 'customer') {
+        if (role === 'customer' || role === 'merchant') {
           try {
             const job = await createJobFromPending(api, user, ensureCloudinaryUrl);
             const jobId = job && (job._id || job.id);
@@ -97,20 +98,22 @@ const Login = () => {
           }
         }
 
-        // Rider / merchant / other — do not create job; keep pending + report for admin
+        // Rider / other — do not create job; keep pending + report for admin
         try {
           await reportGuestBookingHold(api, user);
         } catch (e) {
           console.error(e);
         }
-        const roleLabel = role === 'merchant' ? 'merchant' : role === 'rider' ? 'rider' : role;
-        const holdMsg = `This account is a ${roleLabel}. Customer deliveries can't be booked on a ${roleLabel} account. Use a customer account, or contact support if you already paid. Your booking details were kept for support to recover.`;
+        const roleLabel = role === 'rider' ? 'rider' : role;
+        const holdMsg =
+          role === 'rider'
+            ? "This account is a rider. Customer deliveries can't be booked on a rider account. Use a customer or merchant account, or contact support if you already paid. Your booking details were kept for support to recover."
+            : `This account is a ${roleLabel}. Customer deliveries can't be booked on this account. Use a customer or merchant account, or contact support if you already paid. Your booking details were kept for support to recover.`;
         try {
           sessionStorage.setItem('zumadash_role_booking_msg', holdMsg);
         } catch (_) {}
         setLoading(false);
         if (role === 'rider') navigate('/rider');
-        else if (role === 'merchant') navigate('/merchant');
         else if (role === 'admin' || role === 'manager') navigate('/admin');
         else setError(holdMsg);
         return;
