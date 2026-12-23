@@ -1245,9 +1245,7 @@ const TrackDelivery = () => {
                             {num}: {(st.description || st.fieldAddress || '—').toString().slice(0, 120)}
                             {done ? ' · Done' : isNext ? ' · Next suggested' : ''}
                           </div>
-                          {showRemoteEntry &&
-                            !done &&
-                            (st.entryJunction || st.ward || st.settlement || st.fieldAddress) && (
+                          {showRemoteEntry && !done && st.entryJunction ? (
                               <div
                                 style={{
                                   fontSize: 12,
@@ -1257,26 +1255,9 @@ const TrackDelivery = () => {
                                   lineHeight: 1.4,
                                 }}
                               >
-                                {st.entryJunction ? (
-                                  <div>Entry: {st.entryJunction}</div>
-                                ) : null}
-                                {st.settlement ? (
-                                  <div style={{ fontWeight: 400, color: 'var(--gray-600)' }}>
-                                    Community: {st.settlement}
-                                  </div>
-                                ) : null}
-                                {st.ward ? (
-                                  <div style={{ fontWeight: 400, color: 'var(--gray-600)' }}>
-                                    Ward: {st.ward}
-                                  </div>
-                                ) : null}
-                                {st.fieldAddress ? (
-                                  <div style={{ fontWeight: 400, color: 'var(--gray-600)' }}>
-                                    Field address: {st.fieldAddress}
-                                  </div>
-                                ) : null}
+                                Entry: {st.entryJunction}
                               </div>
-                            )}
+                            ) : null}
                           {!done && eligible && (
                             <button
                               type="button"

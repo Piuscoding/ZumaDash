@@ -94,6 +94,25 @@ const BookDelivery = ({ adminMode = false } = {}) => {
     accountNumber: '',
     bankName: '',
   });
+
+  const applyBankDetailsFromSettings = (settingsObj) => {
+    if (!settingsObj) return;
+    const bd = settingsObj.bankDetails || settingsObj.bank || {};
+    const bankName =
+      bd.bankName || bd.bank || bd.name || settingsObj.bankName || '';
+    const accountName =
+      bd.accountName || bd.account_name || bd.accountHolder || settingsObj.accountName || '';
+    const accountNumber =
+      bd.accountNumber || bd.account_number || bd.number || settingsObj.accountNumber || '';
+    if (bankName || accountName || accountNumber) {
+      setBankDetails({
+        bankName: String(bankName || '').trim(),
+        accountName: String(accountName || '').trim(),
+        accountNumber: String(accountNumber || '').trim(),
+      });
+    }
+  };
+
   const [paymentConfirmed, setPaymentConfirmed] = useState(false);
   const [mapConfig, setMapConfig] = useState({ mapBookingEnabled: false, mapTileUrl: '' });
   const [pickupPin, setPickupPin] = useState(null);
@@ -129,7 +148,7 @@ const BookDelivery = ({ adminMode = false } = {}) => {
   useEffect(() => {
     api.get('/api/settings')
       .then((res) => {
-        const bd = res.data.settings?.bankDetails;
+        // bank details applied via applyBankDetailsFromSettings
         const g = res.data.settings?.grouping;
         if (g) {
           const floor = Number(g.textModeFloor) || 1500;
@@ -154,13 +173,7 @@ const BookDelivery = ({ adminMode = false } = {}) => {
           });
         }
 
-        if (bd) {
-          setBankDetails({
-            accountName: bd.accountName || '',
-            accountNumber: bd.accountNumber || '',
-            bankName: bd.bankName || '',
-          });
-        }
+        applyBankDetailsFromSettings(res.data.settings);
         const vp = res.data.settings?.vatPercent != null ? Number(res.data.settings.vatPercent) : 0;
         setVatPercent(!Number.isNaN(vp) && vp > 0 ? vp : 0);
         if (res.data.settings?.mapBookingEnabled) {
@@ -169,6 +182,24 @@ const BookDelivery = ({ adminMode = false } = {}) => {
       })
       .catch(() => {});
   }, []);
+
+  // Re-load bank details when entering payment step (guest multi-stop and solo)
+  useEffect(() => {
+    if (step !== 3) return undefined;
+    if (form.paymentMethod !== 'bank_transfer') return undefined;
+    let cancelled = false;
+    api
+      .get('/api/settings')
+      .then((res) => {
+        if (cancelled) return;
+        applyBankDetailsFromSettings(res.data.settings);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [step, form.paymentMethod]);
+
 
   // Step 7 – load available non-withdrawable wallet credit for the booking user
   useEffect(() => {
@@ -227,6 +258,39 @@ const BookDelivery = ({ adminMode = false } = {}) => {
         pickupPhotos: pending.pickupPhotos || [],
         dropoffPhotos: pending.dropoffPhotos || [],
       }));
+      if (Array.isArray(pending.extraStops) && pending.extraStops.length > 0) {
+        setExtraStops(
+          pending.extraStops.map((s) => ({
+            type: s.type === 'pickup' ? 'pickup' : 'dropoff',
+            description: s.description || '',
+            coordinates: s.coordinates || undefined,
+            zone: s.zone || undefined,
+            contactName: s.contactName || '',
+            contactPhone: s.contactPhone || '',
+            photos: Array.isArray(s.photos) ? s.photos : [],
+            voiceNote: s.voiceNote || '',
+            isMapMode: !!s.isMapMode,
+          }))
+        );
+      }
+      if (pending.soloBasePrice != null && Number(pending.soloBasePrice) > 0) {
+        setSoloBasePrice(Number(pending.soloBasePrice));
+      }
+      if (pending.locationMode === 'map') {
+        setBookingMode('map');
+        if (pending.pickupCoordinates?.lat != null) {
+          setPickupPin({
+            lat: Number(pending.pickupCoordinates.lat),
+            lng: Number(pending.pickupCoordinates.lng),
+          });
+        }
+        if (pending.dropoffCoordinates?.lat != null) {
+          setDropPin({
+            lat: Number(pending.dropoffCoordinates.lat),
+            lng: Number(pending.dropoffCoordinates.lng),
+          });
+        }
+      }
     }
   }, [isAuthenticated]);
 

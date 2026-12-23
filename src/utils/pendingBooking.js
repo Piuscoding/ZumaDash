@@ -55,6 +55,7 @@ export async function reportGuestBookingHold(api, _user) {
 
 /**
  * Turn guest localStorage booking into a real job (once).
+ * Includes multi-stop extraStops so track page shows all paid stops.
  */
 export async function createJobFromPending(api, user, ensureCloudinaryUrl) {
   if (createInflight) return createInflight;
@@ -69,7 +70,9 @@ export async function createJobFromPending(api, user, ensureCloudinaryUrl) {
     const role = (user && user.role) || 'customer';
     // Riders cannot complete guest bookings; customers and merchants can
     if (role === 'rider') {
-      const err = new Error('Rider accounts cannot complete a guest booking. Use a customer or merchant account.');
+      const err = new Error(
+        'Rider accounts cannot complete a guest booking. Use a customer or merchant account.'
+      );
       err.code = 'ROLE_NOT_CUSTOMER';
       throw err;
     }
@@ -80,9 +83,23 @@ export async function createJobFromPending(api, user, ensureCloudinaryUrl) {
     }
 
     const tok = localStorage.getItem('zumadash_token');
-    if (tok) {
-      api.defaults.headers.common['Authorization'] = `Bearer ${tok}`;
-    }
+    if (tok) api.defaults.headers.common['Authorization'] = `Bearer ${tok}`;
+
+    const ensureUrl = async (val) => {
+      if (!val || typeof val !== 'string') return null;
+      const v = val.trim();
+      if (!v) return null;
+      if (v.startsWith('http://') || v.startsWith('https://')) return v;
+      if (typeof ensureCloudinaryUrl === 'function' && (v.startsWith('data:') || v.startsWith('blob:'))) {
+        try {
+          return await ensureCloudinaryUrl(v);
+        } catch (e) {
+          console.warn('[pendingBooking] media upload failed', e?.message || e);
+          return null;
+        }
+      }
+      return v.startsWith('data:') || v.startsWith('blob:') ? null : v;
+    };
 
     const pickupDesc = String(
       pending.pickupDescription || pending.pickup?.description || ''
@@ -90,61 +107,57 @@ export async function createJobFromPending(api, user, ensureCloudinaryUrl) {
     const dropDesc = String(
       pending.dropoffDescription || pending.dropoff?.description || ''
     ).trim();
-
     if (!pickupDesc || !dropDesc) {
-      throw new Error('Saved booking is missing pickup or drop-off address');
+      throw new Error('Pending booking is missing pickup or drop-off address');
     }
 
-    // Resolve media best-effort (do not fail the booking)
-    const resolveOne = async (url) => {
-      if (!url) return '';
-      const s = String(url);
-      if (s.startsWith('http://') || s.startsWith('https://')) return s;
-      if (s.startsWith('blob:')) return '';
-      if (s.startsWith('data:') && typeof ensureCloudinaryUrl === 'function') {
-        try {
-          // Images, audio (voice notes), video — upload after auth
-          const folder = s.startsWith('data:audio')
-            ? 'zumadash/booking/voice'
-            : s.startsWith('data:video')
-              ? 'zumadash/booking/video'
-              : 'zumadash/pending';
-          return (await ensureCloudinaryUrl(s, folder)) || '';
-        } catch (e) {
-          console.warn('[pendingBooking] media upload failed', e);
-          return '';
-        }
-      }
-      return '';
-    };
-    const resolveMany = async (list) => {
-      const out = [];
-      for (const u of Array.isArray(list) ? list : []) {
-        const r = await resolveOne(u);
-        if (r) out.push(r);
-      }
-      return out;
-    };
+    let pickupPhotos = Array.isArray(pending.pickupPhotos) ? [...pending.pickupPhotos] : [];
+    let dropoffPhotos = Array.isArray(pending.dropoffPhotos) ? [...pending.dropoffPhotos] : [];
+    pickupPhotos = (
+      await Promise.all(pickupPhotos.map((p) => ensureUrl(p)))
+    ).filter(Boolean);
+    dropoffPhotos = (
+      await Promise.all(dropoffPhotos.map((p) => ensureUrl(p)))
+    ).filter(Boolean);
 
-    let pickupPhotos = [];
-    let dropoffPhotos = [];
-    let bookingVoiceNote = '';
-    let bookingVideo = '';
-    try {
-      pickupPhotos = await resolveMany(pending.pickupPhotos);
-      dropoffPhotos = await resolveMany(pending.dropoffPhotos);
-      bookingVoiceNote = await resolveOne(pending.bookingVoiceNote);
-      bookingVideo = await resolveOne(pending.bookingVideo);
-    } catch (e) {
-      console.warn('[pendingBooking] media skipped', e);
-    }
+    const bookingVoiceNote = await ensureUrl(pending.bookingVoiceNote);
+    const bookingVideo = await ensureUrl(pending.bookingVideo);
 
     let paymentMethod = pending.paymentMethod === 'cash' ? 'cash' : 'bank_transfer';
-    if (paymentMethod === 'cash' && user?.kycStatus !== 'approved') {
+    // Guest bank path: if they chose cash but KYC unknown, pending may already force bank_transfer
+    if (paymentMethod === 'cash' && user?.kycStatus && user.kycStatus !== 'approved') {
       paymentMethod = 'bank_transfer';
     }
 
     const isMap = pending.locationMode === 'map';
+    const rawExtras = Array.isArray(pending.extraStops) ? pending.extraStops : [];
+    const extraStops = [];
+    for (const s of rawExtras) {
+      if (!s || !s.type) continue;
+      const description = String(s.description || '').trim();
+      if (!description) continue;
+      const photosRaw = Array.isArray(s.photos) ? s.photos : [];
+      const photos = (await Promise.all(photosRaw.map((p) => ensureUrl(p)))).filter(Boolean);
+      const voiceNote = await ensureUrl(s.voiceNote);
+      extraStops.push({
+        type: s.type === 'pickup' ? 'pickup' : 'dropoff',
+        description,
+        coordinates: s.coordinates || undefined,
+        zone: s.zone || undefined,
+        contactName: s.contactName || pending.contactName || user?.name || '',
+        contactPhone: s.contactPhone || pending.contactPhone || user?.phone || '',
+        photos,
+        voiceNote: voiceNote || undefined,
+        isMapMode:
+          !!s.isMapMode ||
+          !!(s.coordinates && s.coordinates.lat != null && s.coordinates.lng != null),
+      });
+    }
+    const isMultiStop =
+      pending.isMultiStop === true ||
+      pending.isMultiStop === 'true' ||
+      extraStops.length > 0;
+
     const payload = {
       pickup: {
         description: pickupDesc,
@@ -163,6 +176,10 @@ export async function createJobFromPending(api, user, ensureCloudinaryUrl) {
       packageSize: pending.packageSize || 'medium',
       packageDescription: pending.packageDescription || '',
       suggestedPrice: Math.max(1, Number(pending.suggestedPrice) || 1500),
+      soloBasePrice:
+        pending.soloBasePrice != null
+          ? Math.max(1, Number(pending.soloBasePrice) || 0)
+          : undefined,
       paymentMethod,
       paymentReference: pending.paymentReference || '',
       distanceBand: pending.distanceBand || 'same_zone',
@@ -175,6 +192,17 @@ export async function createJobFromPending(api, user, ensureCloudinaryUrl) {
       bookingVoiceNote: bookingVoiceNote || undefined,
       bookingVideo: bookingVideo || undefined,
       guestBooking: true,
+      isMultiStop,
+      extraStops: isMultiStop ? extraStops : [],
+      // Multi-stop never enters Save Money pool (server also enforces)
+      saveMoney: isMultiStop
+        ? false
+        : pending.saveMoney === true || pending.saveMoney === 'true',
+      saveMoneyWaitMinutes: isMultiStop
+        ? undefined
+        : pending.saveMoneyWaitMinutes != null
+          ? Number(pending.saveMoneyWaitMinutes)
+          : undefined,
     };
 
     console.info('[pendingBooking] POST /api/jobs', {
@@ -182,9 +210,18 @@ export async function createJobFromPending(api, user, ensureCloudinaryUrl) {
       dropoff: payload.dropoff.description.slice(0, 40),
       price: payload.suggestedPrice,
       method: payload.paymentMethod,
+      isMultiStop: payload.isMultiStop,
+      extraStopCount: (payload.extraStops || []).length,
     });
 
-    const res = await api.post('/api/jobs', payload);
+    let res;
+    if (role === 'merchant') {
+      // Open-market merchant guest completion uses customer job path with guestBooking flag
+      // Merchant self-book API is for logged-in dashboard; guest pending goes to /api/jobs
+      res = await api.post('/api/jobs', payload);
+    } else {
+      res = await api.post('/api/jobs', payload);
+    }
     const job = res.data?.job || res.data;
     if (!job || !(job._id || job.id)) {
       throw new Error(res.data?.message || 'Server did not return a job');

@@ -16,6 +16,12 @@ const FILTERS = [
   { key: 'cancelled', label: 'Cancelled' },
 ];
 
+/**
+ * Merchant "My deliveries" = jobs this merchant booked (open-market or own-goods).
+ * Always one card per job — same shape as customer My deliveries.
+ * Do NOT merge by bundleId / trip: grouping and en-route are operational for the
+ * rider; the booker still sees each of their bookings as its own row.
+ */
 const MyDeliveries = () => {
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -76,7 +82,7 @@ const MyDeliveries = () => {
               key={f.key}
               type="button"
               className={filter === f.key ? 'btn btn-primary' : 'btn btn-secondary'}
-              style={{ padding: '6px 12px', fontSize: 12 }}
+              style={{ padding: '6px 12px', fontSize: 13 }}
               onClick={() => setFilter(f.key)}
             >
               {f.label}
@@ -87,59 +93,12 @@ const MyDeliveries = () => {
         {loading ? (
           <p style={{ color: 'var(--gray-500)' }}>Loading…</p>
         ) : filtered.length === 0 ? (
-          <div className="card" style={{ textAlign: 'center', padding: 40 }}>
-            <p style={{ color: 'var(--gray-500)', marginBottom: 16 }}>No deliveries in this filter</p>
-            <Link to="/merchant/book" className="btn btn-primary">
-              Book a delivery
-            </Link>
+          <div className="card" style={{ padding: 24, textAlign: 'center', color: 'var(--gray-500)' }}>
+            No deliveries in this filter.
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {(() => {
-              const solo = [];
-              const groupedMap = new Map();
-              filtered.forEach((j) => {
-                if (j.bundleId) {
-                  const k = String(j.bundleId);
-                  if (!groupedMap.has(k)) groupedMap.set(k, []);
-                  groupedMap.get(k).push(j);
-                } else solo.push(j);
-              });
-              const grouped = [...groupedMap.entries()].map(([bid, legs]) => ({
-                bundleId: bid,
-                legs,
-                head: legs[0],
-                total: legs.reduce((s, x) => s + displayAmount(x), 0),
-              }));
-              return (
-                <>
-                  {grouped.map((g) => (
-                    <Link
-                      key={g.bundleId}
-                      to={`/track/${g.head._id}`}
-                      className="card"
-                      style={{ padding: 14, display: 'block', color: 'inherit', borderLeft: '4px solid var(--primary)' }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                        <strong style={{ fontSize: 14 }}>Grouped · {g.legs.length} stops/legs</strong>
-                        <span className="badge badge-info">{String(g.head.status || '').replace(/_/g, ' ')}</span>
-                      </div>
-                      <ul style={{ margin: '6px 0', paddingLeft: 18, fontSize: 12, color: 'var(--gray-600)' }}>
-                        {g.legs.map((leg) => (
-                          <li key={leg._id}>
-                            {leg.jobId} · {(leg.pickup?.description || '').slice(0, 28)} → {(leg.dropoff?.description || '').slice(0, 28)}
-                          </li>
-                        ))}
-                      </ul>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8, fontSize: 13 }}>
-                        <span style={{ fontWeight: 700 }}>₦{g.total.toLocaleString()} total</span>
-                        <span style={{ color: 'var(--gray-500)' }}>
-                          {g.head.createdAt ? new Date(g.head.createdAt).toLocaleDateString() : ''}
-                        </span>
-                      </div>
-                    </Link>
-                  ))}
-                  {solo.map((j) => (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {filtered.map((j) => (
               <Link
                 key={j._id}
                 to={`/track/${j._id}`}
@@ -151,10 +110,12 @@ const MyDeliveries = () => {
                   <span className="badge badge-info">{String(j.status || '').replace(/_/g, ' ')}</span>
                 </div>
                 <div style={{ fontSize: 13, color: 'var(--gray-600)' }}>
-                  {(j.pickup?.description || '').slice(0, 50)}…
+                  {(j.pickup?.description || '').slice(0, 50)}
+                  {(j.pickup?.description || '').length > 50 ? '…' : ''}
                 </div>
                 <div style={{ fontSize: 13, color: 'var(--gray-500)', marginTop: 4 }}>
-                  → {(j.dropoff?.description || '').slice(0, 50)}…
+                  → {(j.dropoff?.description || '').slice(0, 50)}
+                  {(j.dropoff?.description || '').length > 50 ? '…' : ''}
                 </div>
                 <div
                   style={{
@@ -179,10 +140,7 @@ const MyDeliveries = () => {
                   </span>
                 </div>
               </Link>
-                  ))}
-                </>
-              );
-            })()}
+            ))}
           </div>
         )}
       </div>
